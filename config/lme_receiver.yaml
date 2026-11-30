@@ -1,0 +1,90 @@
+# Production LMEsource v4 Receiver Configuration (DESIGN section 3.3 & 8.2)
+receiver_mode: "socket"              # socket | exanic
+
+exanic:
+  device: "exanic2"                  # ExaNIC device name (exanic_acquire_handle)
+  rx_port: 0                         # Physical RX port index (exanic_acquire_rx_buffer)
+  igmp_interface_ip: "10.x.x.x"      # Local kernel NIC IP bound to the physical port for IGMP reports
+  rfs_subscription_mode: "always_joined_soft_gate" # always_joined_soft_gate | on_demand
+
+recovery_policy:
+  startup_mode: "auto_intraday_safe" # Intraday-safe start (RFS sync first; handles 00:30 SoD 100 automatically)
+  gap_arbitration_wait_ms: 50        # Small-gap wait window for redundant line healing
+  rfs_reorder_wait_ms: 10            # RFS A/B line reorder wait window before round abort
+  max_small_gap_msgs: 128            # Max message count for small gap; larger gaps escalate straight to RFS
+  heartbeat_interval_ms: 2000        # Standard LMEsource 2s heartbeat interval
+  line_silence_warn_ms: 6000         # Single-line silence warning threshold (3x heartbeat)
+  channel_blackout_ms: 10000         # Dual-line channel blackout threshold
+  intraday_restart_blackout_ms: 30000 # All-channel blackout threshold for intraday restart detection
+  rfs_snapshot_interval_expected_ms: 45000 # Standard ~45s RFS snapshot cycle reference
+  rfs_cycle_timeout_ms: 100000       # Single RFS sync timeout (> 2 x 45s snapshot cycle)
+  seq_reset_dedup_window_ms: 5000    # Per-channel A/B duplicate Sequence Reset (100) dedup window
+  realtime_spool_capacity_msgs: 262144 # Per-channel preallocated realtime message spool capacity
+
+# Logical channel metadata and cross-channel reference data dependencies (DESIGN 3.3)
+logical_channels:
+  - name: "Core_Futures_RefData"
+    category: "RefData"
+    product_group: "C1,C2,C3"
+    depends_on_ref: ""
+
+  - name: "Growth_Futures_RefData"
+    category: "RefData"
+    product_group: "G1,G2,G3"
+    depends_on_ref: ""
+
+  - name: "Core_FuturesL1_TopBook"
+    category: "MarketData"
+    book_level: "L1"
+    product_group: "C1"
+    depends_on_ref: "Core_Futures_RefData"
+
+  - name: "Core_FuturesL2_AggBook"
+    category: "MarketData"
+    book_level: "L2"
+    product_group: "C2"
+    depends_on_ref: "Core_Futures_RefData"
+
+  - name: "Core_Futures_TradeReplay"
+    category: "TradeReplay"
+    product_group: "C1,C2,C3"
+    depends_on_ref: "Core_Futures_RefData"
+
+  - name: "DR_Signal"
+    category: "DrControl"
+    product_group: "C1,C2,C3,G1,G2,G3,L1,A1"
+    depends_on_ref: ""
+
+# Multicast subscription endpoints (18 production addresses + DR_Signal dual-line = 20 endpoints)
+endpoints:
+  # 1. Core_FuturesL1_TopBook (Realtime 111 / Refresh 611)
+  - { channel_name: "Core_FuturesL1_TopBook",   ch_id: 111, multicast_ip: "224.0.240.11", port: 61000, stream_role: "Realtime", product_group: "C1",       line: "A", enabled: true  }
+  - { channel_name: "Core_FuturesL1_TopBook",   ch_id: 111, multicast_ip: "224.0.241.11", port: 61000, stream_role: "Realtime", product_group: "C1",       line: "B", enabled: true  }
+  - { channel_name: "Core_FuturesL1_TopBook",   ch_id: 611, multicast_ip: "224.0.240.12", port: 61000, stream_role: "Refresh",  product_group: "C1",       line: "A", enabled: true  } # Open item: commented in legacy code; enabled as design-recommended
+  - { channel_name: "Core_FuturesL1_TopBook",   ch_id: 611, multicast_ip: "224.0.241.12", port: 61000, stream_role: "Refresh",  product_group: "C1",       line: "B", enabled: true  }
+
+  # 2. Core_FuturesL2_AggBook (Realtime 112 / Refresh 612)
+  - { channel_name: "Core_FuturesL2_AggBook",   ch_id: 112, multicast_ip: "224.0.240.13", port: 61000, stream_role: "Realtime", product_group: "C2",       line: "A", enabled: true  }
+  - { channel_name: "Core_FuturesL2_AggBook",   ch_id: 112, multicast_ip: "224.0.241.13", port: 61000, stream_role: "Realtime", product_group: "C2",       line: "B", enabled: true  }
+  - { channel_name: "Core_FuturesL2_AggBook",   ch_id: 612, multicast_ip: "224.0.240.14", port: 61000, stream_role: "Refresh",  product_group: "C2",       line: "A", enabled: true  } # Open item: commented in legacy code; enabled as design-recommended
+  - { channel_name: "Core_FuturesL2_AggBook",   ch_id: 612, multicast_ip: "224.0.241.14", port: 61000, stream_role: "Refresh",  product_group: "C2",       line: "B", enabled: true  }
+
+  # 3. Core_Futures_RefData (Realtime 115 / Refresh 615)
+  - { channel_name: "Core_Futures_RefData",     ch_id: 115, multicast_ip: "224.0.240.19", port: 61000, stream_role: "Realtime", product_group: "C1,C2,C3", line: "A", enabled: true  }
+  - { channel_name: "Core_Futures_RefData",     ch_id: 115, multicast_ip: "224.0.241.19", port: 61000, stream_role: "Realtime", product_group: "C1,C2,C3", line: "B", enabled: true  }
+  - { channel_name: "Core_Futures_RefData",     ch_id: 615, multicast_ip: "224.0.240.20", port: 61000, stream_role: "Refresh",  product_group: "C1,C2,C3", line: "A", enabled: true  }
+  - { channel_name: "Core_Futures_RefData",     ch_id: 615, multicast_ip: "224.0.241.20", port: 61000, stream_role: "Refresh",  product_group: "C1,C2,C3", line: "B", enabled: true  }
+
+  # 4. Growth_Futures_RefData (Realtime 135 / Refresh 635)
+  - { channel_name: "Growth_Futures_RefData",   ch_id: 135, multicast_ip: "224.0.240.43", port: 61000, stream_role: "Realtime", product_group: "G1,G2,G3", line: "A", enabled: true  }
+  - { channel_name: "Growth_Futures_RefData",   ch_id: 135, multicast_ip: "224.0.241.43", port: 61000, stream_role: "Realtime", product_group: "G1,G2,G3", line: "B", enabled: true  }
+  - { channel_name: "Growth_Futures_RefData",   ch_id: 635, multicast_ip: "224.0.240.44", port: 61000, stream_role: "Refresh",  product_group: "G1,G2,G3", line: "A", enabled: true  }
+  - { channel_name: "Growth_Futures_RefData",   ch_id: 635, multicast_ip: "224.0.241.44", port: 61000, stream_role: "Refresh",  product_group: "G1,G2,G3", line: "B", enabled: true  }
+
+  # 5. Core_Futures_TradeReplay (Refresh 614 only, no Realtime)
+  - { channel_name: "Core_Futures_TradeReplay", ch_id: 614, multicast_ip: "224.0.240.18", port: 61000, stream_role: "Refresh",  product_group: "C1,C2,C3", line: "A", enabled: true  }
+  - { channel_name: "Core_Futures_TradeReplay", ch_id: 614, multicast_ip: "224.0.241.18", port: 61000, stream_role: "Refresh",  product_group: "C1,C2,C3", line: "B", enabled: true  }
+
+  # 6. DR_Signal (Site failover channel Ch-ID 81, DrSignal only, no Refresh)
+  - { channel_name: "DR_Signal",                ch_id: 81,  multicast_ip: "224.0.240.1",  port: 61000, stream_role: "DrSignal", product_group: "ALL",      line: "A", enabled: true  }
+  - { channel_name: "DR_Signal",                ch_id: 81,  multicast_ip: "224.0.241.1",  port: 61000, stream_role: "DrSignal", product_group: "ALL",      line: "B", enabled: true  }
