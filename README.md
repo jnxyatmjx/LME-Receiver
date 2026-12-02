@@ -25,6 +25,7 @@ The service enforces a strict **three-layer single-direction pipeline** connecte
    - Little-endian binary decoders with strict per-type two's-complement `Null` sentinels (`0` and negative Carry/differential prices are never treated as `Null`) and 64-bit integer fixed-point `PRICE` (`10^6` scale) / `LegRatio` (`10^3` scale).
    - Maintains `RefDataStore` (`300`, `301`, `302` + 29-byte legs, `305`, and bidirectional `MergedTradableInstrumentID` indices), `MarketStateTracker` (`311`, `312` permanent intraday override, `Pause` vs `Technical Halt`), `L1TopBookBuilder` (`321` overwrite + `327` clear), `L2AggBookBuilder` (15-level stateful `322` `New`/`Change`/`Delete` with implicit level shift/eviction, snapshot fill, `327` clear, and post-message O(1) invariant self-check), `TradeDeduplicator` (`341` 5-tuple dedup + fragment reassembly), `320` IOP/IOMP, and `351` EOD stats.
    - Reserves `IOrderBookBuilder` (for L3 `323–326`) and `IMessageHandler` extension points.
+   - Emits decoded market data updates via `BusinessCallbacks` to optional downstream consumers such as `FileMarketDataSink` (`include/lme/persistence/file_market_data_sink.h`) for asynchronous CSV persistence without performing any disk I/O on `BizEngineThread`.
 
 ---
 
@@ -90,7 +91,85 @@ Both ship with `enabled: true` per `DESIGN.md` recommendation (especially critic
 
 ---
 
-## 4. Protocol Caveats & Design Notes
+## 4. Asynchronous Market Data CSV Persistence
+
+`FileMarketDataSink` (`include/lme/persistence/file_market_data_sink.h`, `src/persistence/file_market_data_sink.cpp`) attaches as a downstream consumer via `BusinessCallbacks` outside the three core pipeline layers:
+
+- **Zero Hot-Path I/O**: Callbacks on `BizEngineThread` format CSV lines into a stack buffer and enqueue `PersistedRecord` entries into a bounded lock-free `SpscQueue` (zero heap allocations, zero locks, zero disk syscalls on the business thread).
+- **Backpressure & Metrics**: If the persistence SPSC ring buffer is full, new rows are dropped without blocking `BizEngineThread` and counted atomically in `MetricsRegistry::persistence_queue_drops_total` (`persist_drops=` in summary logs).
+- **Writer Thread & Clean Shutdown**: A dedicated writer thread drains records in batches, flushes open files every `flush_interval_ms`, rotates directories/files across trading days, and drains all remaining queued rows on shutdown after `LmeReceiver::stop()` halts upstream threads.
+
+### Trading-Day Directory Rule (`Europe/London`) & Timezone Implementation
+- **Directory Layout**: `<base_dir>/<YYYYMMDD>/<StreamFile>.csv` (default `<base_dir>` is `mdlog`), where `YYYYMMDD` is the **`Europe/London` calendar date** (LME trading day) of `time_of_event`, **not** the UTC date.
+- **Why `Europe/London` Instead of UTC**: LME Start of Day (SoD) occurs around `00:15–00:30` London time. During British Summer Time (`BST = UTC+1`), that corresponds to `23:15–23:30 UTC` on the previous UTC calendar day; partitioning by UTC date would split a trading day's opening reference/market-state data into the prior day's directory. Using the `Europe/London` calendar date keeps an entire LME trading day inside a single `<YYYYMMDD>` directory.
+- **Null / Zero Timestamp Fallback**: When `time_of_event` is `0` or `Null` (`0xFFFFFFFFFFFFFFFF`), the writer thread falls back to the current wall-clock time (`CLOCK_REALTIME`) converted to `Europe/London` calendar date.
+- **Timezone Implementation Choice — Option (b) (Statutory `GMT`/`BST` Rule)**: Because this C++17 project does not depend on C++20 `std::chrono` timezones, `londonTradingDateYyyymmdd()` implements the statutory UK `Europe/London` `GMT`/`BST` rule directly in pure integer arithmetic (`BST = UTC+1` from the last Sunday of March at `01:00:00 UTC` until the last Sunday of October at `01:00:00 UTC`; `GMT = UTC+0` otherwise). This avoids mutating process-global `TZ` environment variables and avoids runtime `tzdata` file dependencies. Directory/file rotation is performed exclusively on the writer thread.
+
+### Value Encoding Rules
+- **Delimiter & Header**: Comma-separated (`,`), zero spaces, with a 1-line column header written at the top of each newly created CSV file (intraday restarts open existing files in append mode without duplicating the header).
+- **Prices (`*_1e6` Columns — 6 Implied Decimals)**: Per LMEsource specification, all `PRICE` fields are signed `int64` fixed-point integers with **6 implied decimal places** (`actual_price = raw_int64 / 1,000,000`). Prices are persisted **verbatim as base-10 `int64` integers** (e.g., `12345678` represents `12.345678`, `0` represents `0.000000`, `-2500000` represents `-2.500000`) with **no floating-point division or conversion**. Every price column header carries the `_1e6` suffix to indicate 6 implied decimals.
+- **Null Values**: All LME two's-complement `Null` sentinels (`INT64_MIN`, `UINT64_MAX`, `UINT32_MAX`, `UINT16_MAX`, `UINT8_MAX`, and blank ASCII `' '` / `'\0'`) are written as **empty fields** (`""`), never as sentinel numbers. Note that `0` and negative prices are valid values and are never treated as `Null`.
+- **Timestamps & Booleans**: Event/match/window timestamps (`time_of_event`, `matched_time`, `start_time`, `end_time`) are written as raw `uint64` nanoseconds since Unix epoch. Boolean flags (`is_stale`, `has_instrument_override_312`, `active`) are written as `0` or `1`.
+
+### Per-Stream CSV Files & Column Schemas
+In all files, `ch_id` and `channel_name` are resolved from `ReceiverConfig` (`logical_channels` and `endpoints`) via the callback's `LogicalChannelIndex`.
+
+1. **`TopOfBook.csv`** (MsgType `321`, `L1Quote` — 18 columns):
+   ```text
+   ch_id,channel_name,time_of_event,tradable_instrument_id,trading_venue,bid_price_1e6,ask_price_1e6,aggregate_bid_volume,aggregate_ask_volume,number_bid_explicit_orders,bid_qty_explicit_orders,number_ask_explicit_orders,ask_qty_explicit_orders,number_bid_implied_orders,bid_qty_implied_orders,number_ask_implied_orders,ask_qty_implied_orders,is_stale
+   ```
+
+2. **`AggBook.csv`** (MsgType `322`, `L2Book` — 187 columns):
+   - Prefix (7 columns, where `time_of_event` records `L2Book::last_time_of_event`):
+     ```text
+     ch_id,channel_name,time_of_event,tradable_instrument_id,bid_depth,ask_depth,is_stale
+     ```
+   - Followed by 15 bid levels (`i = 1..15`, 90 columns) and 15 ask levels (`i = 1..15`, 90 columns):
+     ```text
+     bid_<i>_price_1e6,bid_<i>_aggregate_volume,bid_<i>_number_of_explicit_orders,bid_<i>_total_qty_of_explicit_orders,bid_<i>_number_of_implied_orders,bid_<i>_total_qty_of_implied_orders
+     ask_<i>_price_1e6,ask_<i>_aggregate_volume,ask_<i>_number_of_explicit_orders,ask_<i>_total_qty_of_explicit_orders,ask_<i>_number_of_implied_orders,ask_<i>_total_qty_of_implied_orders
+     ```
+   - Unpopulated levels (`i > bid_depth` or `i > ask_depth`) write empty fields across all 6 columns of that level.
+
+3. **`MarketDataTrade.csv`** (MsgType `341`, `TradeRecord` — 15 columns):
+   ```text
+   ch_id,channel_name,time_of_event,tradable_instrument_id,trading_venue,matched_time,ring_session,trade_cancel_flag,price_1e6,volume,match_id,trade_at_reference_price_type,sub_type_of_trade,strategy_leg_count,legs
+   ```
+   - `legs` is empty for outright/electronic trades without leg records; when strategy leg records are present, legs are encoded without commas or spaces as `;`-delimited `leg_price_1e6:leg_volume:leg_match_id:leg_trade_at_ref_price_type` tuples.
+
+4. **`InstrumentState.csv`** (MsgType `311/312`, `InstrumentMarketState` — 12 columns):
+   ```text
+   ch_id,channel_name,time_of_event,tradable_instrument_id,contract_code,source_channel_idx,trading_state,trading_state_condition,timetable_control_type,start_time,end_time,has_instrument_override_312
+   ```
+
+5. **`IndicativeOpen.csv`** (MsgType `320`, `IndicativeOpeningState` — 8 columns):
+   ```text
+   ch_id,channel_name,time_of_event,tradable_instrument_id,iop_1e6,iomp_1e6,volume,active
+   ```
+
+6. **`EodStats.csv`** (MsgType `351`, `EodTradeStats` — 8 columns):
+   ```text
+   ch_id,channel_name,time_of_event,tradable_instrument_id,open_price_1e6,trade_high_1e6,trade_low_1e6,closing_price_1e6
+   ```
+
+### `persistence` Configuration Reference (`config/lme_receiver.yaml`)
+```yaml
+persistence:
+  enabled: true              # Master switch (default: true)
+  base_dir: "mdlog"          # Root output directory (default: "mdlog")
+  flush_interval_ms: 1000    # Periodic stdio fflush interval in ms (default: 1000)
+  queue_capacity: 65536      # SPSC queue capacity, rounded up to power of 2 (default: 65536)
+  l1: true                   # Write TopOfBook.csv (default: true)
+  l2: true                   # Write AggBook.csv (default: true)
+  trade: true                # Write MarketDataTrade.csv (default: true)
+  instrument_state: true     # Write InstrumentState.csv (default: true)
+  indicative_open: true      # Write IndicativeOpen.csv (default: true)
+  eod_stats: true            # Write EodStats.csv (default: true)
+```
+
+---
+
+## 5. Protocol Caveats & Design Notes
 
 1. **Site Failover (`DR Signal 105`) `< 5 Minutes` Target (`Developer Guide` §8.8 / `SUMMARY.md` §8.2)**
    - The 5-minute interval cited by LME (*"can be as short as 5 minutes"*) is a **lower bound** on how quickly LME may complete site failover from primary shutdown to broadcasting `DRStatus = 2`. Client switchover preparation (clearing stale caches, subscribing refresh channels, initiating two-phase RFS rebuild) must therefore finish **faster than 5 minutes**. `RecoveryCoordinator` executes `ResetAllMarketData` immediately upon `DRStatus = 1` and starts two-phase RFS immediately upon the **first** `DRStatus = 2` (ignoring subsequent repeated `DRStatus = 2` messages) with zero artificial waits.

@@ -42,6 +42,7 @@ add_library(lme_core STATIC
     src/business/l2_book.cpp
     src/business/trade_dedup.cpp
     src/business/business_engine.cpp
+    src/persistence/file_market_data_sink.cpp
     src/receiver.cpp
 )
 
@@ -108,6 +109,7 @@ add_lme_test(test_refdata_gate tests/test_refdata_gate.cpp)
 add_lme_test(test_config tests/test_config.cpp)
 add_lme_test(test_reception tests/test_reception.cpp)
 add_lme_test(test_blackout_restart tests/test_blackout_restart.cpp)
+add_lme_test(test_persistence tests/test_persistence.cpp)
 
 add_test(
     NAME check_no_hardcoded_multicast

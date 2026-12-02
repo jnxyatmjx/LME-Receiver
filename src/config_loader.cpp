@@ -237,6 +237,12 @@ void resolveAndValidateConfig(ReceiverConfig& cfg) {
     if (cfg.endpoints.size() > kMaxEndpoints) {
         throw std::runtime_error("Too many endpoints (exceeds kMaxEndpoints)");
     }
+    if (cfg.persistence.queue_capacity == 0) {
+        throw std::runtime_error("persistence.queue_capacity must be non-zero");
+    }
+    if (cfg.persistence.enabled && cfg.persistence.base_dir.empty()) {
+        throw std::runtime_error("persistence.base_dir must not be empty when persistence is enabled");
+    }
 
     std::unordered_map<std::string, LogicalChannelIndex> name_to_idx;
     for (size_t i = 0; i < cfg.logical_channels.size(); ++i) {
@@ -303,6 +309,7 @@ ReceiverConfig parseReceiverConfigFromString(const std::string& yaml_text) {
         Root,
         Exanic,
         RecoveryPolicy,
+        Persistence,
         LogicalChannels,
         Endpoints
     };
@@ -352,6 +359,7 @@ ReceiverConfig parseReceiverConfigFromString(const std::string& yaml_text) {
             if (val.empty()) {
                 if (key == "exanic") section = Section::Exanic;
                 else if (key == "recovery_policy") section = Section::RecoveryPolicy;
+                else if (key == "persistence") section = Section::Persistence;
                 else if (key == "logical_channels") section = Section::LogicalChannels;
                 else if (key == "endpoints") section = Section::Endpoints;
                 else throw std::runtime_error("Unknown section '" + key + "' at line " + std::to_string(line_no));
@@ -407,6 +415,22 @@ ReceiverConfig parseReceiverConfigFromString(const std::string& yaml_text) {
             else if (key == "seq_reset_dedup_window_ms") cfg.recovery_policy.seq_reset_dedup_window_ms = parseUint64(val, line_no);
             else if (key == "realtime_spool_capacity_msgs") cfg.recovery_policy.realtime_spool_capacity_msgs = static_cast<uint32_t>(parseUint64(val, line_no));
             else throw std::runtime_error("Unknown recovery_policy key '" + key + "' at line " + std::to_string(line_no));
+        } else if (section == Section::Persistence) {
+            std::string key, val;
+            if (!splitKeyValue(trimmed, key, val)) {
+                throw std::runtime_error("Invalid persistence entry at line " + std::to_string(line_no));
+            }
+            if (key == "enabled") cfg.persistence.enabled = parseBool(val, line_no);
+            else if (key == "base_dir") cfg.persistence.base_dir = unquote(val);
+            else if (key == "flush_interval_ms") cfg.persistence.flush_interval_ms = parseUint64(val, line_no);
+            else if (key == "queue_capacity") cfg.persistence.queue_capacity = static_cast<size_t>(parseUint64(val, line_no));
+            else if (key == "l1") cfg.persistence.l1 = parseBool(val, line_no);
+            else if (key == "l2") cfg.persistence.l2 = parseBool(val, line_no);
+            else if (key == "trade") cfg.persistence.trade = parseBool(val, line_no);
+            else if (key == "instrument_state") cfg.persistence.instrument_state = parseBool(val, line_no);
+            else if (key == "indicative_open") cfg.persistence.indicative_open = parseBool(val, line_no);
+            else if (key == "eod_stats") cfg.persistence.eod_stats = parseBool(val, line_no);
+            else throw std::runtime_error("Unknown persistence key '" + key + "' at line " + std::to_string(line_no));
         } else if (section == Section::LogicalChannels || section == Section::Endpoints) {
             if (trimmed[0] == '-') {
                 flushPendingItem();

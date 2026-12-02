@@ -1,4 +1,5 @@
 #include "lme/config.h"
+#include "lme/persistence/file_market_data_sink.h"
 #include "lme/receiver.h"
 
 #include <csignal>
@@ -41,9 +42,15 @@ int main(int argc, char* argv[]) {
 
     try {
         const lme::md::ReceiverConfig cfg = lme::md::loadReceiverConfig(config_path);
-        lme::md::LmeReceiver receiver(cfg);
+        lme::md::FileMarketDataSink sink(cfg);
+        lme::md::LmeReceiver receiver(cfg, sink.makeCallbacks());
+        sink.bindMetrics(&receiver.metrics());
 
+        if (!sink.start()) {
+            return EXIT_FAILURE;
+        }
         if (!receiver.start()) {
+            sink.stop();
             return EXIT_FAILURE;
         }
 
@@ -60,6 +67,7 @@ int main(int argc, char* argv[]) {
         }
 
         receiver.stop();
+        sink.stop();
         return EXIT_SUCCESS;
     } catch (const std::exception& ex) {
         std::fprintf(stderr, "Fatal error loading/running LME receiver (%s): %s\n",

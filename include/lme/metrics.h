@@ -51,6 +51,7 @@ struct MetricsSnapshot {
     uint64_t                           rx_unsubscribed_filtered_total = 0;
     uint64_t                           rx_queue_drops_total = 0;
     uint64_t                           arb_queue_drops_total = 0;
+    uint64_t                           persistence_queue_drops_total = 0;
     uint32_t                           dr_signal_status = 0;
     uint64_t                           biz_instruments_registered = 0;
     uint64_t                           biz_trade_dedup_dropped_total = 0;
@@ -97,6 +98,7 @@ struct MetricsRegistry {
     std::atomic<uint64_t> rx_unsubscribed_filtered_total{0};
     std::atomic<uint64_t> rx_queue_drops_total{0};
     std::atomic<uint64_t> arb_queue_drops_total{0};
+    std::atomic<uint64_t> persistence_queue_drops_total{0};
     std::atomic<uint32_t> dr_signal_status{0};
     std::atomic<uint64_t> biz_instruments_registered{0};
     std::atomic<uint64_t> biz_trade_dedup_dropped_total{0};
@@ -116,6 +118,7 @@ struct MetricsRegistry {
         s.rx_unsubscribed_filtered_total = rx_unsubscribed_filtered_total.load(std::memory_order_relaxed);
         s.rx_queue_drops_total = rx_queue_drops_total.load(std::memory_order_relaxed);
         s.arb_queue_drops_total = arb_queue_drops_total.load(std::memory_order_relaxed);
+        s.persistence_queue_drops_total = persistence_queue_drops_total.load(std::memory_order_relaxed);
         s.dr_signal_status = dr_signal_status.load(std::memory_order_relaxed);
         s.biz_instruments_registered = biz_instruments_registered.load(std::memory_order_relaxed);
         s.biz_trade_dedup_dropped_total = biz_trade_dedup_dropped_total.load(std::memory_order_relaxed);
@@ -183,6 +186,7 @@ struct MetricsRegistry {
             << " biz_msgs=" << biz_msgs
             << " instruments=" << s.biz_instruments_registered
             << " trade_dedup=" << s.biz_trade_dedup_dropped_total
+            << " persist_drops=" << s.persistence_queue_drops_total
             << " dr_status=" << s.dr_signal_status;
         return oss.str();
     }

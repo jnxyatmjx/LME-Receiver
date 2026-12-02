@@ -21,6 +21,19 @@ recovery_policy:
   seq_reset_dedup_window_ms: 5000    # Per-channel A/B duplicate Sequence Reset (100) dedup window
   realtime_spool_capacity_msgs: 262144 # Per-channel preallocated realtime message spool capacity
 
+# Asynchronous CSV market data persistence (downstream consumer outside BusinessEngine)
+persistence:
+  enabled: true                      # Master switch for asynchronous CSV persistence
+  base_dir: "mdlog"                  # Root directory; files rotate under <base_dir>/<YYYYMMDD>/ (Europe/London trading day)
+  flush_interval_ms: 1000            # Periodic disk flush interval in milliseconds
+  queue_capacity: 65536              # Lock-free SPSC queue capacity (rounded up to power of 2)
+  l1: true                           # TopOfBook.csv (321)
+  l2: true                           # AggBook.csv (322)
+  trade: true                        # MarketDataTrade.csv (341)
+  instrument_state: true             # InstrumentState.csv (311/312)
+  indicative_open: true              # IndicativeOpen.csv (320)
+  eod_stats: true                    # EodStats.csv (351)
+
 # Logical channel metadata and cross-channel reference data dependencies (DESIGN 3.3)
 logical_channels:
   - name: "Core_Futures_RefData"

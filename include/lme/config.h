@@ -47,6 +47,19 @@ struct RecoveryPolicyConfig {
     uint32_t    realtime_spool_capacity_msgs = 262144;
 };
 
+struct PersistenceConfig {
+    bool        enabled = true;
+    std::string base_dir = "mdlog";
+    uint64_t    flush_interval_ms = 1000;
+    size_t      queue_capacity = 65536;
+    bool        l1 = true;
+    bool        l2 = true;
+    bool        trade = true;
+    bool        instrument_state = true;
+    bool        indicative_open = true;
+    bool        eod_stats = true;
+};
+
 struct LogicalChannelConfig {
     std::string         name;
     ChannelCategory     category = ChannelCategory::MarketData;
@@ -73,6 +86,7 @@ struct ReceiverConfig {
     ReceiverMode                      receiver_mode = ReceiverMode::Socket;
     ExanicConfig                      exanic;
     RecoveryPolicyConfig              recovery_policy;
+    PersistenceConfig                 persistence;
     std::vector<LogicalChannelConfig> logical_channels;
     std::vector<EndpointConfig>       endpoints;
 };
