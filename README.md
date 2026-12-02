@@ -9,7 +9,7 @@ Low-latency C++17 market data receiver, dual-line arbitrator, automatic gap/RFS 
 The service enforces a strict **three-layer single-direction pipeline** connected exclusively via preallocated lock-free SPSC ring buffers (`SpscQueue<T>`), paired with an out-of-band control/logging thread:
 
 1. **Layer 1 — Reception Layer (`include/lme/reception/`, `src/reception/`)**
-   - Supports kernel-bypass **ExaNIC X10** (`ExaNicRxAdapter`, loaded dynamically via `dlopen("libexanic.so")` reusing only `exanic_acquire_handle`, `exanic_acquire_rx_buffer`, `exanic_receive_frame`, `exanic_expand_timestamp`, `exanic_cycles_to_timespec`, and corresponding release calls) and standard non-blocking **UDP sockets** (`SocketRxAdapter` with `IP_PKTINFO`).
+   - Supports kernel-bypass **ExaNIC X10** (`ExaNicRxAdapter`, supporting both default runtime `dlopen("libexanic.so")` and compile-time static linking against `libexanic.a` via `-DEXANIC_STATIC_LIB` / `-DEXANIC_INCLUDE_DIR`, reusing only `exanic_acquire_handle`, `exanic_acquire_rx_buffer`, `exanic_receive_frame`, `exanic_expand_timestamp`, `exanic_cycles_to_timespec`, and corresponding release calls) and standard non-blocking **UDP sockets** (`SocketRxAdapter` with `IP_PKTINFO`).
    - Maintains an auxiliary Linux kernel IGMP membership socket (`IgmpManager`) with a classic BPF `ret #0` (`SO_ATTACH_FILTER`) zero-copy drop filter so switches keep forwarding multicast groups while copying zero packet bytes into kernel socket buffers.
    - Strips Ethernet (including stacked `802.1Q` / `802.1ad` VLAN tags), IPv4 (dynamic `IHL` and `tot_len`), and UDP headers (`uh_ulen - 8` exact payload extraction, excluding 64B padding or trailing FCS), routing `(dst_ip, dst_port)` in O(1) via `EndpointRouter` into `RawPacketEvent`.
    - **Zero hardcoded multicast IPs or ports** anywhere in C/C++ code (`tests/check_no_hardcoded_multicast.sh`).
@@ -31,11 +31,25 @@ The service enforces a strict **three-layer single-direction pipeline** connecte
 ## 2. Build, Test & Run
 
 ### Dependencies
-- C++17 compiler (`g++` / `clang++`), CMake `>= 3.16`, POSIX `pthread`, `libdl` (no external third-party libraries required).
+- C++17 compiler (`g++` / `clang++`), CMake `>= 3.16`, POSIX `pthread`, `libdl` (default runtime `dlopen` mode requires no external third-party libraries at build time; static ExaNIC mode links against a local `libexanic.a` and `exanic/exanic.h`).
 
-### Build & Run CTest Suite
+### Build & Run CTest Suite (Default Runtime `dlopen` Mode)
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j"$(nproc)"
+ctest --test-dir build --output-on-failure
+```
+
+### Build with Static ExaNIC Library (`libexanic.a`)
+For hosts that provide only the static ExaNIC archive (`libexanic.a`) without `libexanic.so`, pass **both** CMake options together (passing only one fails fast during CMake configuration):
+- `-DEXANIC_STATIC_LIB=<path/to/libexanic.a>`: Path to the static `libexanic.a` archive.
+- `-DEXANIC_INCLUDE_DIR=<path/to/include>`: Include root containing `exanic/exanic.h`.
+
+When enabled, CMake defines `LME_EXANIC_STATIC_LINK` and links `libexanic.a` directly into `lme_core` / `lme_receiver` with zero runtime dependency on `libexanic.so`:
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+  -DEXANIC_STATIC_LIB=/usr/local/lib/libexanic.a \
+  -DEXANIC_INCLUDE_DIR=/usr/local/include
 cmake --build build -j"$(nproc)"
 ctest --test-dir build --output-on-failure
 ```
@@ -49,6 +63,7 @@ ctest --test-dir build --output-on-failure
 ./build/lme_receiver config/lme_receiver_testb.yaml
 ```
 
+- **Fail-Fast Startup (`receiver_mode: "exanic"`)**: If `ExaNicRxAdapter::open()` fails on startup (missing `libexanic.so` in default `dlopen` mode, or failed `exanic_acquire_handle` / `exanic_acquire_rx_buffer` for the configured `exanic.device` / `exanic.rx_port` in static or dynamic mode), the service flushes clear `[ERROR]` diagnostics to `stderr`, tears down IGMP sockets without starting pipeline threads, and exits immediately with code `1` (`EXIT_FAILURE`).
 - **Clean Shutdown**: `SIGINT` (`Ctrl+C`) or `SIGTERM` drains SPSC queues, drops IGMP memberships, flushes async logs/metrics, and exits cleanly.
 - **Manual Full Resync**: Sending `SIGUSR1` (`kill -USR1 <pid>`) triggers `force_full_resync` (`ResetAllMarketData` + full two-phase RFS rebuild).
 

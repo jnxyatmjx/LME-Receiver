@@ -9,6 +9,21 @@ add_compile_options(-Wall -Wextra -Wpedantic)
 
 find_package(Threads REQUIRED)
 
+set(EXANIC_STATIC_LIB "" CACHE FILEPATH
+    "Path to static libexanic.a for compile-time ExaNIC linking (leave empty for runtime dlopen)")
+set(EXANIC_INCLUDE_DIR "" CACHE PATH
+    "Include directory containing exanic/exanic.h for static ExaNIC linking")
+
+if(EXANIC_STATIC_LIB AND NOT EXANIC_INCLUDE_DIR)
+    message(FATAL_ERROR
+        "EXANIC_STATIC_LIB is set ('${EXANIC_STATIC_LIB}'), but EXANIC_INCLUDE_DIR is missing. "
+        "Both -DEXANIC_STATIC_LIB=<path/to/libexanic.a> and -DEXANIC_INCLUDE_DIR=<path/to/include> are required.")
+elseif(EXANIC_INCLUDE_DIR AND NOT EXANIC_STATIC_LIB)
+    message(FATAL_ERROR
+        "EXANIC_INCLUDE_DIR is set ('${EXANIC_INCLUDE_DIR}'), but EXANIC_STATIC_LIB is missing. "
+        "Both -DEXANIC_STATIC_LIB=<path/to/libexanic.a> and -DEXANIC_INCLUDE_DIR=<path/to/include> are required.")
+endif()
+
 add_library(lme_core STATIC
     src/config_loader.cpp
     src/reception/endpoint_router.cpp
@@ -34,10 +49,27 @@ target_include_directories(lme_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
-target_link_libraries(lme_core PUBLIC
-    Threads::Threads
-    ${CMAKE_DL_LIBS}
-)
+if(EXANIC_STATIC_LIB AND EXANIC_INCLUDE_DIR)
+    if(NOT EXISTS "${EXANIC_STATIC_LIB}")
+        message(FATAL_ERROR "EXANIC_STATIC_LIB file not found: ${EXANIC_STATIC_LIB}")
+    endif()
+    if(NOT EXISTS "${EXANIC_INCLUDE_DIR}/exanic/exanic.h")
+        message(FATAL_ERROR "exanic/exanic.h not found under EXANIC_INCLUDE_DIR: ${EXANIC_INCLUDE_DIR}")
+    endif()
+    message(STATUS "ExaNIC linkage: static (${EXANIC_STATIC_LIB}, include=${EXANIC_INCLUDE_DIR})")
+    target_include_directories(lme_core SYSTEM PUBLIC "${EXANIC_INCLUDE_DIR}")
+    target_compile_definitions(lme_core PUBLIC LME_EXANIC_STATIC_LINK)
+    target_link_libraries(lme_core PUBLIC
+        Threads::Threads
+        "${EXANIC_STATIC_LIB}"
+    )
+else()
+    message(STATUS "ExaNIC linkage: runtime dlopen (default)")
+    target_link_libraries(lme_core PUBLIC
+        Threads::Threads
+        ${CMAKE_DL_LIBS}
+    )
+endif()
 
 add_executable(lme_receiver src/main.cpp)
 target_link_libraries(lme_receiver PRIVATE lme_core)

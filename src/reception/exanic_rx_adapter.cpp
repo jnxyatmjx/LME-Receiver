@@ -1,7 +1,9 @@
 #include "lme/reception/exanic_rx_adapter.h"
 
 #include <cstring>
+#ifndef LME_EXANIC_STATIC_LINK
 #include <dlfcn.h>
+#endif
 
 namespace lme::md {
 
@@ -20,17 +22,22 @@ ExaNicRxAdapter::ExaNicRxAdapter(const ReceiverConfig& cfg,
                                  MetricsRegistry& metrics,
                                  AsyncLogger* logger)
     : cfg_(cfg), router_(router), sink_(sink), metrics_(metrics), logger_(logger) {
+#ifndef LME_EXANIC_STATIC_LINK
     (void)loadSymbols();
+#endif
 }
 
 ExaNicRxAdapter::~ExaNicRxAdapter() {
     close();
+#ifndef LME_EXANIC_STATIC_LINK
     if (dl_handle_) {
         ::dlclose(dl_handle_);
         dl_handle_ = nullptr;
     }
+#endif
 }
 
+#ifndef LME_EXANIC_STATIC_LINK
 bool ExaNicRxAdapter::loadSymbols() noexcept {
     if (dl_handle_) {
         return true;
@@ -71,10 +78,41 @@ bool ExaNicRxAdapter::loadSymbols() noexcept {
     }
     return true;
 }
+#endif
 
 bool ExaNicRxAdapter::open() {
     close();
 
+#ifdef LME_EXANIC_STATIC_LINK
+    exanic_ = ::exanic_acquire_handle(cfg_.exanic.device.c_str());
+    if (!exanic_) {
+        if (logger_) {
+            logger_->log(AsyncLogger::Producer::Reception, LogSeverity::Error,
+                         "ExaNicRxAdapter (static libexanic): exanic_acquire_handle('%s') failed",
+                         cfg_.exanic.device.c_str());
+        }
+        return false;
+    }
+
+    exanic_rx_ = ::exanic_acquire_rx_buffer(exanic_, cfg_.exanic.rx_port, 0);
+    if (!exanic_rx_) {
+        if (logger_) {
+            logger_->log(AsyncLogger::Producer::Reception, LogSeverity::Error,
+                         "ExaNicRxAdapter (static libexanic): exanic_acquire_rx_buffer(device='%s', port=%d) failed",
+                         cfg_.exanic.device.c_str(), cfg_.exanic.rx_port);
+        }
+        ::exanic_release_handle(exanic_);
+        exanic_ = nullptr;
+        return false;
+    }
+
+    if (logger_) {
+        logger_->log(AsyncLogger::Producer::Reception, LogSeverity::Info,
+                     "ExaNicRxAdapter (static libexanic) opened device=%s port=%d",
+                     cfg_.exanic.device.c_str(), cfg_.exanic.rx_port);
+    }
+    return true;
+#else
     if (!loadSymbols()) {
         if (logger_) {
             logger_->log(AsyncLogger::Producer::Reception, LogSeverity::Error,
@@ -110,9 +148,20 @@ bool ExaNicRxAdapter::open() {
                      cfg_.exanic.device.c_str(), cfg_.exanic.rx_port);
     }
     return true;
+#endif
 }
 
 void ExaNicRxAdapter::close() {
+#ifdef LME_EXANIC_STATIC_LINK
+    if (exanic_rx_) {
+        ::exanic_release_rx_buffer(exanic_rx_);
+        exanic_rx_ = nullptr;
+    }
+    if (exanic_) {
+        ::exanic_release_handle(exanic_);
+        exanic_ = nullptr;
+    }
+#else
     if (exanic_rx_ && fn_release_rx_buffer_) {
         fn_release_rx_buffer_(exanic_rx_);
         exanic_rx_ = nullptr;
@@ -121,6 +170,7 @@ void ExaNicRxAdapter::close() {
         fn_release_handle_(exanic_);
         exanic_ = nullptr;
     }
+#endif
 }
 
 size_t ExaNicRxAdapter::pollOnce(size_t max_frames) noexcept {
@@ -133,7 +183,11 @@ size_t ExaNicRxAdapter::pollOnce(size_t max_frames) noexcept {
 
     for (size_t i = 0; i < max_frames; ++i) {
         exanic_cycles32_t timestamp = 0;
+#ifdef LME_EXANIC_STATIC_LINK
+        const ssize_t sz = ::exanic_receive_frame(exanic_rx_, buf, sizeof(buf), &timestamp);
+#else
         const ssize_t sz = fn_receive_frame_(exanic_rx_, buf, sizeof(buf), &timestamp);
+#endif
         if (sz == 0) {
             break;
         }
@@ -173,9 +227,15 @@ size_t ExaNicRxAdapter::pollOnce(size_t max_frames) noexcept {
             continue;
         }
 
+#ifdef LME_EXANIC_STATIC_LINK
+        const exanic_cycles_t timestamp_64 = ::exanic_expand_timestamp(exanic_, timestamp);
+        struct timespec ts {};
+        ::exanic_cycles_to_timespec(exanic_, timestamp_64, &ts);
+#else
         const exanic_cycles_t timestamp_64 = fn_expand_timestamp_(exanic_, timestamp);
         struct timespec ts {};
         fn_cycles_to_timespec_(exanic_, timestamp_64, &ts);
+#endif
         const uint64_t rx_hw_ns =
             static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ts.tv_nsec);
         const uint64_t mono_ns = monotonicNowNs();

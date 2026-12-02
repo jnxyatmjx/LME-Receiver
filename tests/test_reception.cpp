@@ -113,10 +113,25 @@ void testEndToEndLoopbackUdpPipelineThreads() {
     LME_ASSERT(receiver.businessEngine().refData().findInstrument(9090) != nullptr);
 }
 
+void testExanicModeFailFastWhenUnavailable() {
+    auto cfg = makeStandardTestConfig(28900);
+    cfg.receiver_mode = ReceiverMode::Exanic;
+    cfg.exanic.device = "exanic_nonexistent_dev";
+
+    LmeReceiver receiver(cfg, {}, 1024);
+#ifdef LME_EXANIC_STATIC_LINK
+    LME_ASSERT(receiver.rxEngine().exanicAdapter().isLibraryAvailable());
+#endif
+    LME_ASSERT(!receiver.start());
+    LME_ASSERT(!receiver.isRunning());
+    LME_ASSERT(!receiver.rxEngine().exanicAdapter().isOpen());
+}
+
 } // namespace
 
 int main() {
     testEthernetVlanIpv4OptionsPaddingAndRouting();
     testEndToEndLoopbackUdpPipelineThreads();
+    testExanicModeFailFastWhenUnavailable();
     return 0;
 }
