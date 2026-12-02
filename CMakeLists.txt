@@ -72,6 +72,10 @@ else()
     )
 endif()
 
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS "9")
+    target_link_libraries(lme_core PUBLIC stdc++fs)
+endif()
+
 add_executable(lme_receiver src/main.cpp)
 target_link_libraries(lme_receiver PRIVATE lme_core)
 
