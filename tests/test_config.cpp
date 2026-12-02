@@ -1,7 +1,10 @@
 #include "helpers/packet_builder.h"
 
 #include "lme/config.h"
+#include "lme/receiver.h"
 #include "lme/reception/endpoint_router.h"
+#include "lme/recovery/rfs_synchronizer.h"
+#include "lme/spsc_queue.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -25,15 +28,40 @@ void testShippedProductionAndTestBYamlConfigs() {
     LME_ASSERT(prod.recovery_policy.intraday_restart_blackout_ms == 30000);
     LME_ASSERT(prod.recovery_policy.rfs_cycle_timeout_ms == 100000);
 
-    // Both shipped configs define the 6 logical channels and 20 multicast endpoints
-    LME_ASSERT(prod.logical_channels.size() == 6);
-    LME_ASSERT(testb.logical_channels.size() == 6);
-    LME_ASSERT(prod.endpoints.size() == 20);
-    LME_ASSERT(testb.endpoints.size() == 20);
+    // Both shipped configs define the 7 logical channels and 24 multicast endpoints (including IOR_RefData 200/700)
+    LME_ASSERT(prod.logical_channels.size() == 7);
+    LME_ASSERT(testb.logical_channels.size() == 7);
+    LME_ASSERT(prod.endpoints.size() == 24);
+    LME_ASSERT(testb.endpoints.size() == 24);
+
+    // Verify IOR_RefData logical channel properties (category RefData, empty depends_on_ref, C1..G3 product group)
+    bool found_ior_prod = false;
+    bool found_ior_testb = false;
+    for (const auto& ch : prod.logical_channels) {
+        if (ch.name == "IOR_RefData") {
+            LME_ASSERT(ch.category == ChannelCategory::RefData);
+            LME_ASSERT(ch.book_level == BookLevel::None);
+            LME_ASSERT(ch.product_group == "C1,C2,C3,G1,G2,G3");
+            LME_ASSERT(ch.depends_on_ref.empty());
+            LME_ASSERT(ch.depends_on_ref_idx == kInvalidChannelIndex);
+            found_ior_prod = true;
+        }
+    }
+    for (const auto& ch : testb.logical_channels) {
+        if (ch.name == "IOR_RefData") {
+            LME_ASSERT(ch.category == ChannelCategory::RefData);
+            LME_ASSERT(ch.product_group == "C1,C2,C3,G1,G2,G3");
+            LME_ASSERT(ch.depends_on_ref.empty());
+            LME_ASSERT(ch.depends_on_ref_idx == kInvalidChannelIndex);
+            found_ior_testb = true;
+        }
+    }
+    LME_ASSERT(found_ior_prod && found_ior_testb);
 
     // Verify all shipped endpoints are valid multicast addresses, and Production vs Test B use distinct subnets/ports
     bool found_611_a_enabled = false;
     bool found_612_a_enabled = false;
+    size_t ior_enabled_eps = 0;
     for (size_t i = 0; i < prod.endpoints.size(); ++i) {
         const auto& ep_p = prod.endpoints[i];
         const auto& ep_t = testb.endpoints[i];
@@ -49,15 +77,32 @@ void testShippedProductionAndTestBYamlConfigs() {
         if (ep_p.ch_id == 612 && ep_p.stream_role == StreamRole::Refresh && ep_p.line == FeedLine::LineA) {
             found_612_a_enabled = ep_p.enabled;
         }
+        if (ep_p.channel_name == "IOR_RefData" && ep_p.enabled && ep_t.enabled) {
+            LME_ASSERT(ep_p.ch_id == 200 || ep_p.ch_id == 700);
+            ++ior_enabled_eps;
+        }
     }
     // Verify the two open-item endpoints default to enabled: true per DESIGN 3.3 & 13.2
     LME_ASSERT(found_611_a_enabled);
     LME_ASSERT(found_612_a_enabled);
+    LME_ASSERT(ior_enabled_eps == 4);
 
     EndpointRouter prod_router(prod);
     EndpointRouter testb_router(testb);
-    LME_ASSERT(prod_router.routeCount() == 20);
-    LME_ASSERT(testb_router.routeCount() == 20);
+    LME_ASSERT(prod_router.routeCount() == 24);
+    LME_ASSERT(testb_router.routeCount() == 24);
+
+    // Verify B-3 RFS snapshot arena & Layer 2 -> Layer 3 SPSC capacity expansion while leaving other queues untouched
+    LME_ASSERT(RfsSynchronizer::kDefaultSnapshotArenaBytes == 32u * 1024u * 1024u);
+    LME_ASSERT(RfsSynchronizer::kDefaultMaxSnapshotMsgs == 262144u);
+    LME_ASSERT(kDefaultArbToBizQueueCapacity == 262144u);
+    LME_ASSERT(kDefaultLayerQueueCapacity == 65536u);
+    LME_ASSERT(prod.persistence.queue_capacity == 65536u);
+
+    ReceiverConfig loop_cfg = test::makeStandardTestConfig(29400);
+    LmeReceiver default_receiver(loop_cfg);
+    LME_ASSERT(default_receiver.rxToArbQueueCapacity() == 65536u);
+    LME_ASSERT(default_receiver.arbToBizQueueCapacity() == 262144u);
 }
 
 void testEnabledFlagAndValidationErrors() {

@@ -101,6 +101,12 @@ void testPersistenceConfigParsing() {
     LME_ASSERT(prod.persistence.instrument_state);
     LME_ASSERT(prod.persistence.indicative_open);
     LME_ASSERT(prod.persistence.eod_stats);
+    LME_ASSERT(prod.persistence.contract_def);
+    LME_ASSERT(prod.persistence.outright_def);
+    LME_ASSERT(prod.persistence.strategy_def);
+    LME_ASSERT(prod.persistence.price_limits);
+    LME_ASSERT(prod.persistence.instrument_def);
+    LME_ASSERT(prod.persistence.tradable_instrument_def);
 
     const std::string custom_yaml = R"(
 receiver_mode: "socket"
@@ -115,6 +121,12 @@ persistence:
   instrument_state: false
   indicative_open: true
   eod_stats: false
+  contract_def: false
+  outright_def: true
+  strategy_def: false
+  price_limits: true
+  instrument_def: true
+  tradable_instrument_def: false
 logical_channels:
   - name: "Ref"
     category: "RefData"
@@ -131,6 +143,12 @@ endpoints:
     LME_ASSERT(!custom.persistence.instrument_state);
     LME_ASSERT(custom.persistence.indicative_open);
     LME_ASSERT(!custom.persistence.eod_stats);
+    LME_ASSERT(!custom.persistence.contract_def);
+    LME_ASSERT(custom.persistence.outright_def);
+    LME_ASSERT(!custom.persistence.strategy_def);
+    LME_ASSERT(custom.persistence.price_limits);
+    LME_ASSERT(custom.persistence.instrument_def);
+    LME_ASSERT(!custom.persistence.tradable_instrument_def);
 
     auto expectThrowsWith = [](const std::string& bad_yaml, const std::string& expected_substr) {
         bool matched = false;
@@ -237,9 +255,9 @@ void testAllSixStreamsAndNullsAndFixedPointPrices() {
 
     // Register Outright instruments so MarketStateTracker resolves contract_code
     biz.processEvent(makeSequencedMsgEvent(ref_ch, 115, MessageSource::Realtime, 1,
-                     buildOutrightDefMsg(1001, "CADF", "CA", "3M", 'R')));
+                     buildOutrightDefMsg(1001, "CADF", "CA", "3M", 'R'), ts_ns));
     biz.processEvent(makeSequencedMsgEvent(growth_ch, 135, MessageSource::Realtime, 1,
-                     buildOutrightDefMsg(2001, "FECF", "FE", "M1", 'S')));
+                     buildOutrightDefMsg(2001, "FECF", "FE", "M1", 'S'), ts_ns));
 
     // 1. Stream 1 — TopOfBook (321):
     //    Row 1: exact fixed-point int64 prices (12345678 -> "12345678", 9505123456 -> "9505123456")
@@ -299,8 +317,8 @@ void testAllSixStreamsAndNullsAndFixedPointPrices() {
     sink.stop();
 
     LME_ASSERT(sink.droppedCount() == 0);
-    LME_ASSERT(sink.enqueuedCount() == 10);
-    LME_ASSERT(sink.writtenCount() == 10);
+    LME_ASSERT(sink.enqueuedCount() == 12);
+    LME_ASSERT(sink.writtenCount() == 12);
 
     // Must land in 20260715 (London BST), NOT 20260714 (UTC)!
     LME_ASSERT(!std::filesystem::exists(tmp.path / "20260714"));
@@ -627,6 +645,264 @@ void testLmeReceiverEndToEndWithSink() {
     LME_ASSERT(splitCsvRow(trd_lines[1])[8] == "8889000000");
 }
 
+void testRefDataSixStreamsSchemasDeduplicationAndMsg350Ignore() {
+    ScopedTempDir tmp("refdata_dedup");
+
+    ReceiverConfig cfg = makeStandardTestConfig(28800);
+    cfg.logical_channels.push_back(
+        {"IOR_RefData", ChannelCategory::RefData, BookLevel::None, "C1,C2,C3,G1,G2,G3", ""});
+    uint16_t p = 28900;
+    for (FeedLine ln : {FeedLine::LineA, FeedLine::LineB}) {
+        EndpointConfig ep_rt{};
+        ep_rt.channel_name = "IOR_RefData";
+        ep_rt.ch_id = 200;
+        ep_rt.multicast_ip = "127.0.0.1";
+        ep_rt.port = p++;
+        ep_rt.stream_role = StreamRole::Realtime;
+        ep_rt.line = ln;
+        ep_rt.enabled = true;
+        cfg.endpoints.push_back(ep_rt);
+
+        EndpointConfig ep_rf{};
+        ep_rf.channel_name = "IOR_RefData";
+        ep_rf.ch_id = 700;
+        ep_rf.multicast_ip = "127.0.0.1";
+        ep_rf.port = p++;
+        ep_rf.stream_role = StreamRole::Refresh;
+        ep_rf.line = ln;
+        ep_rf.enabled = true;
+        cfg.endpoints.push_back(ep_rf);
+    }
+    resolveAndValidateConfig(cfg);
+
+    cfg.persistence.enabled = true;
+    cfg.persistence.base_dir = tmp.path.string();
+    cfg.persistence.flush_interval_ms = 20;
+    cfg.persistence.queue_capacity = 1024;
+
+    const LogicalChannelIndex core_ref_ch = 0; // Core_Futures_RefData (115)
+    const LogicalChannelIndex ior_ch      = 6; // IOR_RefData (200)
+
+    // Summer BST 2026-07-14 23:30:00 UTC -> London trading day 20260715
+    const uint64_t day1_t1 = makeUtcNs(2026, 7, 14, 23, 30, 0, 100ULL);
+    const uint64_t day1_t2 = day1_t1 + 45000000000ULL; // +45s RFS replay on same trading day 20260715
+    const uint64_t day1_t3 = day1_t1 + 90000000000ULL; // +90s modified intraday update on 20260715
+    // Next London trading day 2026-07-15 23:30:00 UTC -> 20260716 BST
+    const uint64_t day2_t1 = makeUtcNs(2026, 7, 15, 23, 30, 0, 200ULL);
+
+    const auto msg300 = buildContractDefMsg("CADF", "CA", "USD", 25, 20260102);
+    const auto msg301 = buildOutrightDefMsg(4101, "CADF", "CA", "3M", 'R', 20261216, 4100, kNullUint64);
+    const std::vector<StrategyLegDef> s_legs = {
+        {1, 'B', 1000ULL, kNullInt64,  4101ULL},
+        {2, 'S', 413ULL,  -1500000LL,  4102ULL}
+    };
+    const auto msg302 = buildStrategyDefMsg(5201, "CADF", 9, s_legs, kNullUint64);
+    const auto msg305 = buildPriceLimitsMsg(4101, 11000000000LL, 8000000000LL, 777000ULL);
+    const auto msg303 = buildInstrumentDefMsg(11111, "  PB Lead Prompt, 20261216  ", "PBDF",
+                                              kNullUint64, 20261216, kNullInt64, ' ', "FCEPSX", "GB00LME00303");
+    const auto msg304_out = buildTradableInstrumentDefMsg(
+        97300, 11111, "IO", 65, 20261214, 3, "PBDF", 'F', 'O', "USD", "LME", "Base", "PB",
+        kNullUint64, 20261216, 20261216, ' ', kNullInt64, "FCEPSX", "GB00LME00304",
+        1, "TS", "3M", 'R', 0u, kNullUint32, 0, {}, 0);
+    // 2-fragment 304 strategy (total 3 legs: fragment 1 has 2 legs, fragment 2 has 1 leg)
+    const std::vector<StrategyLegDef> f1_legs = {
+        {1, 'B', 1000ULL, kNullInt64, 97300ULL},
+        {2, 'S', 2000ULL, 0LL,        97301ULL}
+    };
+    const std::vector<StrategyLegDef> f2_legs = {
+        {3, 'B', 500ULL, -2500000LL,  97302ULL}
+    };
+    const auto msg304_f1 = buildTradableInstrumentDefMsg(
+        98400, kNullUint64, "RK", 30, 20261214, 1, "PBDF", 'F', 'S', "USD", "LME", "Base", "PB",
+        kNullUint64, kNullUint32, kNullUint32, ' ', kNullInt64, "", "",
+        0, "", "", ' ', kNullUint32, 2u, 3, f1_legs, 3);
+    const auto msg304_f2 = buildTradableInstrumentDefMsg(
+        98400, kNullUint64, "RK", 30, 20261214, 1, "PBDF", 'F', 'S', "USD", "LME", "Base", "PB",
+        kNullUint64, kNullUint32, kNullUint32, ' ', kNullInt64, "", "",
+        0, "", "", ' ', kNullUint32, 2u, 1, f2_legs, 3);
+    const auto msg350 = buildOrderStatsIntradayStubMsg(40);
+
+    // Modified versions with same primary keys
+    const auto msg303_mod = buildInstrumentDefMsg(11111, "PB Lead Prompt 20261216", "PBDF",
+                                                  kNullUint64, 20261216, kNullInt64, ' ', "FCEPSX", "GB00NEWISIN1");
+    const auto msg304_mod = buildTradableInstrumentDefMsg(
+        97300, 11111, "IO", 65, 20261214, 7, "PBDF", 'F', 'O', "USD", "LME", "Base", "PB",
+        kNullUint64, 20261216, 20261216, ' ', kNullInt64, "FCEPSX", "GB00LME00304",
+        1, "TS", "3M", 'R', 0u, kNullUint32, 0, {}, 0);
+    const auto msg305_mod = buildPriceLimitsMsg(4101, 11250000000LL, 8000000000LL, 777999ULL);
+
+    {
+        MetricsRegistry metrics;
+        FileMarketDataSink sink(cfg, &metrics);
+        BusinessEngine biz(cfg, metrics, nullptr, sink.makeCallbacks());
+        LME_ASSERT(sink.start());
+
+        // Round 1 (day1_t1): initial snapshot across 300/301/302/305/303/304(x2) + ignored 350 -> 7 unique rows
+        biz.processEvent(makeSequencedMsgEvent(core_ref_ch, 115, MessageSource::RefreshSnapshot, 1, msg300, day1_t1));
+        biz.processEvent(makeSequencedMsgEvent(core_ref_ch, 115, MessageSource::RefreshSnapshot, 2, msg301, day1_t1));
+        biz.processEvent(makeSequencedMsgEvent(core_ref_ch, 115, MessageSource::RefreshSnapshot, 3, msg302, day1_t1));
+        biz.processEvent(makeSequencedMsgEvent(core_ref_ch, 115, MessageSource::RefreshSnapshot, 4, msg305, day1_t1));
+        biz.processEvent(makeSequencedMsgEvent(ior_ch, 700, MessageSource::RefreshSnapshot, 1, msg303, day1_t1));
+        biz.processEvent(makeSequencedMsgEvent(ior_ch, 700, MessageSource::RefreshSnapshot, 2, msg304_out, day1_t1));
+        biz.processEvent(makeSequencedMsgEvent(ior_ch, 700, MessageSource::RefreshSnapshot, 3, msg304_f1, day1_t1));
+        biz.processEvent(makeSequencedMsgEvent(ior_ch, 700, MessageSource::RefreshSnapshot, 4, msg304_f2, day1_t1));
+        biz.processEvent(makeSequencedMsgEvent(ior_ch, 700, MessageSource::RefreshSnapshot, 5, msg350, day1_t1));
+
+        // Round 2 (day1_t2, +45s later pkt_send_time_ns on same trading day): exact RFS replay -> ALL 7 deduplicated!
+        biz.processEvent(makeSequencedMsgEvent(core_ref_ch, 615, MessageSource::RefreshSnapshot, 10, msg300, day1_t2));
+        biz.processEvent(makeSequencedMsgEvent(core_ref_ch, 615, MessageSource::RefreshSnapshot, 11, msg301, day1_t2));
+        biz.processEvent(makeSequencedMsgEvent(core_ref_ch, 615, MessageSource::RefreshSnapshot, 12, msg302, day1_t2));
+        biz.processEvent(makeSequencedMsgEvent(core_ref_ch, 615, MessageSource::RefreshSnapshot, 13, msg305, day1_t2));
+        biz.processEvent(makeSequencedMsgEvent(ior_ch, 700, MessageSource::RefreshSnapshot, 10, msg303, day1_t2));
+        biz.processEvent(makeSequencedMsgEvent(ior_ch, 700, MessageSource::RefreshSnapshot, 11, msg304_out, day1_t2));
+        biz.processEvent(makeSequencedMsgEvent(ior_ch, 700, MessageSource::RefreshSnapshot, 12, msg304_f1, day1_t2));
+        biz.processEvent(makeSequencedMsgEvent(ior_ch, 700, MessageSource::RefreshSnapshot, 13, msg304_f2, day1_t2));
+
+        // Round 3 (day1_t3, same trading day): modified 303, 304, 305 -> 3 changed rows appended!
+        biz.processEvent(makeSequencedMsgEvent(ior_ch, 200, MessageSource::Realtime, 20, msg303_mod, day1_t3));
+        biz.processEvent(makeSequencedMsgEvent(ior_ch, 200, MessageSource::Realtime, 21, msg304_mod, day1_t3));
+        biz.processEvent(makeSequencedMsgEvent(core_ref_ch, 115, MessageSource::Realtime, 20, msg305_mod, day1_t3));
+
+        sink.stop();
+
+        LME_ASSERT(metrics.biz_unhandled_msg_type_total.load(std::memory_order_relaxed) == 0);
+        LME_ASSERT(sink.droppedCount() == 0);
+        LME_ASSERT(sink.enqueuedCount() == 17);     // 7 initial + 7 replayed + 3 modified (350 & frag1 never enqueued)
+        LME_ASSERT(sink.dedupSkippedCount() == 7);  // All 7 unchanged replays skipped!
+        LME_ASSERT(sink.writtenCount() == 10);      // 7 initial + 3 modified rows written!
+    }
+
+    const std::filesystem::path d1 = tmp.path / "20260715";
+    LME_ASSERT(std::filesystem::is_directory(d1));
+
+    // 1. ContractDefinition.csv (300) — 19 cols, 1 header + 1 data row (replay deduplicated)
+    {
+        const auto lines = readLines(d1 / "ContractDefinition.csv");
+        LME_ASSERT(lines.size() == 2);
+        LME_ASSERT(lines[0] == FileMarketDataSink::headerForStream(PersistStream::ContractDef));
+        for (const auto& l : lines) assertNoSpacesOrSentinels(l);
+        const auto r = splitCsvRow(lines[1]);
+        LME_ASSERT(r.size() == 19);
+        LME_ASSERT(r[0] == "115" && r[1] == "Core_Futures_RefData");
+        LME_ASSERT(r[3] == "EL" && r[4] == "CADF" && r[5] == "CADF_Futures"); // Space -> '_'
+        LME_ASSERT(r[13].empty()); // Null int8 ExerciseStyle -> empty!
+        LME_ASSERT(r[14] == "tonne" && r[15] == "25" && r[18] == "20260102");
+    }
+
+    // 2. OutrightDefinition.csv (301) — 29 cols, 1 header + 1 data row
+    {
+        const auto lines = readLines(d1 / "OutrightDefinition.csv");
+        LME_ASSERT(lines.size() == 2);
+        LME_ASSERT(lines[0] == FileMarketDataSink::headerForStream(PersistStream::OutrightDef));
+        for (const auto& l : lines) assertNoSpacesOrSentinels(l);
+        const auto r = splitCsvRow(lines[1]);
+        LME_ASSERT(r.size() == 29);
+        LME_ASSERT(r[3] == "EL" && r[4] == "4101" && r[5] == "4100" && r[6].empty());
+        LME_ASSERT(r[13].empty()); // Null StrikePrice -> empty
+        LME_ASSERT(r[15].empty()); // Null ExerciseStyle -> empty
+    }
+
+    // 3. StrategyDefinition.csv (302) — 24 cols, 1 header + 1 data row
+    {
+        const auto lines = readLines(d1 / "StrategyDefinition.csv");
+        LME_ASSERT(lines.size() == 2);
+        LME_ASSERT(lines[0] == FileMarketDataSink::headerForStream(PersistStream::StrategyDef));
+        for (const auto& l : lines) assertNoSpacesOrSentinels(l);
+        const auto r = splitCsvRow(lines[1]);
+        LME_ASSERT(r.size() == 24);
+        LME_ASSERT(r[4] == "5201" && r[9] == "9" && r[22] == "2");
+        LME_ASSERT(r[23] == "1:B:1000::4101;2:S:413:-1500000:4102");
+    }
+
+    // 4. PriceLimits.csv (305) — 7 cols, 1 header + 2 data rows (initial + modified)
+    {
+        const auto lines = readLines(d1 / "PriceLimits.csv");
+        LME_ASSERT(lines.size() == 3);
+        LME_ASSERT(lines[0] == FileMarketDataSink::headerForStream(PersistStream::PriceLimits));
+        for (const auto& l : lines) assertNoSpacesOrSentinels(l);
+        const auto r1 = splitCsvRow(lines[1]);
+        const auto r2 = splitCsvRow(lines[2]);
+        LME_ASSERT(r1.size() == 7 && r2.size() == 7);
+        LME_ASSERT(r1[3] == "4101" && r1[4] == "11000000000" && r1[5] == "8000000000");
+        LME_ASSERT(r2[3] == "4101" && r2[4] == "11250000000" && r2[5] == "8000000000");
+    }
+
+    // 5. InstrumentDefinition.csv (303) — 12 cols, 1 header + 2 data rows (initial + modified ISIN)
+    {
+        const auto lines = readLines(d1 / "InstrumentDefinition.csv");
+        LME_ASSERT(lines.size() == 3);
+        LME_ASSERT(lines[0] == FileMarketDataSink::headerForStream(PersistStream::InstrumentDef));
+        for (const auto& l : lines) assertNoSpacesOrSentinels(l);
+        const auto r1 = splitCsvRow(lines[1]);
+        const auto r2 = splitCsvRow(lines[2]);
+        LME_ASSERT(r1.size() == 12 && r2.size() == 12);
+        LME_ASSERT(r1[0] == "200" && r1[1] == "IOR_RefData");
+        LME_ASSERT(r1[3] == "11111" && r1[4] == "PB_Lead_Prompt_20261216"); // Trimmed, comma stripped, spaces -> '_'
+        LME_ASSERT(r1[6].empty() && r1[8].empty() && r1[9].empty());
+        LME_ASSERT(r1[11] == "GB00LME00303");
+        LME_ASSERT(r2[11] == "GB00NEWISIN1");
+    }
+
+    // 6. TradableInstrumentDefinition.csv (304) — 31 cols, 1 header + 3 rows (outright + 3-leg strategy + modified outright)
+    {
+        const auto lines = readLines(d1 / "TradableInstrumentDefinition.csv");
+        LME_ASSERT(lines.size() == 4);
+        LME_ASSERT(lines[0] == FileMarketDataSink::headerForStream(PersistStream::TradableInstrumentDef));
+        for (const auto& l : lines) assertNoSpacesOrSentinels(l);
+        const auto r1 = splitCsvRow(lines[1]);
+        const auto r2 = splitCsvRow(lines[2]);
+        const auto r3 = splitCsvRow(lines[3]);
+        LME_ASSERT(r1.size() == 31 && r2.size() == 31 && r3.size() == 31);
+        LME_ASSERT(r1[0] == "200" && r1[1] == "IOR_RefData");
+        LME_ASSERT(r1[3] == "97300" && r1[4] == "11111" && r1[5] == "IO");
+        LME_ASSERT(r1[8] == "3" && r1[23] == "1" && r1[24] == "TS");
+        LME_ASSERT(r1[27] == "0"); // OptionStrikeRelativePosition == 0 preserved as "0"
+        LME_ASSERT(r1[28].empty() && r1[29] == "0" && r1[30].empty());
+
+        // Reassembled 2-fragment 304 strategy row
+        LME_ASSERT(r2[3] == "98400" && r2[4].empty() && r2[5] == "RK");
+        LME_ASSERT(r2[27].empty()); // Null OptionStrikeRelativePosition -> empty
+        LME_ASSERT(r2[28] == "2" && r2[29] == "3");
+        LME_ASSERT(r2[30] == "1:B:1000::97300;2:S:2000:0:97301;3:B:500:-2500000:97302");
+
+        // Modified outright (TickSizeID 3 -> 7)
+        LME_ASSERT(r3[3] == "97300" && r3[8] == "7");
+    }
+
+    // Simulate intraday process restart on 20260715 ("ab" append seeded from existing files) + rotation to 20260716!
+    {
+        MetricsRegistry metrics2;
+        FileMarketDataSink sink2(cfg, &metrics2);
+        BusinessEngine biz2(cfg, metrics2, nullptr, sink2.makeCallbacks());
+        LME_ASSERT(sink2.start());
+
+        // Replaying latest state on same trading day 20260715 after restart -> 0 rows written (seeded from disk)!
+        biz2.processEvent(makeSequencedMsgEvent(ior_ch, 700, MessageSource::RefreshSnapshot, 30, msg303_mod, day1_t3 + 5000ULL));
+        biz2.processEvent(makeSequencedMsgEvent(ior_ch, 700, MessageSource::RefreshSnapshot, 31, msg304_mod, day1_t3 + 5000ULL));
+        biz2.processEvent(makeSequencedMsgEvent(core_ref_ch, 615, MessageSource::RefreshSnapshot, 30, msg305_mod, day1_t3 + 5000ULL));
+
+        // Next London trading day 20260716 -> fresh directory, same primary keys ARE written once!
+        biz2.processEvent(makeSequencedMsgEvent(ior_ch, 700, MessageSource::RefreshSnapshot, 1, msg303_mod, day2_t1));
+        biz2.processEvent(makeSequencedMsgEvent(ior_ch, 700, MessageSource::RefreshSnapshot, 2, msg304_mod, day2_t1));
+
+        sink2.stop();
+
+        LME_ASSERT(sink2.enqueuedCount() == 5);
+        LME_ASSERT(sink2.dedupSkippedCount() == 3);
+        LME_ASSERT(sink2.writtenCount() == 2);
+    }
+
+    // 20260715 files unchanged after restart replay
+    LME_ASSERT(readLines(d1 / "InstrumentDefinition.csv").size() == 3);
+    LME_ASSERT(readLines(d1 / "TradableInstrumentDefinition.csv").size() == 4);
+    LME_ASSERT(readLines(d1 / "PriceLimits.csv").size() == 3);
+
+    // 20260716 files freshly created with 1 header + 1 data row each
+    const std::filesystem::path d2 = tmp.path / "20260716";
+    LME_ASSERT(readLines(d2 / "InstrumentDefinition.csv").size() == 2);
+    LME_ASSERT(readLines(d2 / "TradableInstrumentDefinition.csv").size() == 2);
+}
+
 } // namespace
 
 int main() {
@@ -636,5 +912,6 @@ int main() {
     testCrossTradingDayRotationAndAppend();
     testQueueFullDropMetricsAndPerStreamDisable();
     testLmeReceiverEndToEndWithSink();
+    testRefDataSixStreamsSchemasDeduplicationAndMsg350Ignore();
     return 0;
 }

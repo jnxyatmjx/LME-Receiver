@@ -44,8 +44,8 @@ struct RfsBufferedMessageMeta {
 // Sequence Reset (100) to the current snapshot buffer without triggering a market reset.
 class RfsSynchronizer {
 public:
-    static constexpr size_t kDefaultSnapshotArenaBytes = 16u * 1024u * 1024u; // 16 MB per channel
-    static constexpr size_t kDefaultMaxSnapshotMsgs    = 131072u;
+    static constexpr size_t kDefaultSnapshotArenaBytes = 32u * 1024u * 1024u; // 32 MB per channel
+    static constexpr size_t kDefaultMaxSnapshotMsgs    = 262144u;
     static constexpr size_t kReorderCapacity           = 256u; // Power of 2 for A/B reorder window
 
     RfsSynchronizer(LogicalChannelIndex ch_idx,

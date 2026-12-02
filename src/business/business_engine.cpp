@@ -201,6 +201,9 @@ void BusinessEngine::handleBusinessMessage(const SequencedEvent& ev) noexcept {
             ContractDefMsg m{};
             if (decodeContractDef(ev.msg_bytes, ev.msg_size, m)) {
                 ref_store_.onContractDef(ch, m);
+                if (callbacks_.on_contract_def) {
+                    callbacks_.on_contract_def(ch, ev.pkt_send_time_ns, m);
+                }
             }
             return;
         }
@@ -212,6 +215,9 @@ void BusinessEngine::handleBusinessMessage(const SequencedEvent& ev) noexcept {
                 state_tracker_.onInstrumentRegistered(m.tradable_instrument_id, m.contract_code);
                 metrics_.biz_instruments_registered.store(ref_store_.definedInstrumentCount(),
                                                           std::memory_order_relaxed);
+                if (callbacks_.on_outright_def) {
+                    callbacks_.on_outright_def(ch, ev.pkt_send_time_ns, m);
+                }
             }
             return;
         }
@@ -223,6 +229,9 @@ void BusinessEngine::handleBusinessMessage(const SequencedEvent& ev) noexcept {
                 state_tracker_.onInstrumentRegistered(m.tradable_instrument_id, m.contract_code);
                 metrics_.biz_instruments_registered.store(ref_store_.definedInstrumentCount(),
                                                           std::memory_order_relaxed);
+                if (callbacks_.on_strategy_def) {
+                    callbacks_.on_strategy_def(ch, ev.pkt_send_time_ns, m);
+                }
             }
             return;
         }
@@ -231,9 +240,39 @@ void BusinessEngine::handleBusinessMessage(const SequencedEvent& ev) noexcept {
             PriceLimitsMsg m{};
             if (decodePriceLimits(ev.msg_bytes, ev.msg_size, m)) {
                 ref_store_.onPriceLimits(ch, m);
+                if (callbacks_.on_price_limits) {
+                    callbacks_.on_price_limits(ch, ev.pkt_send_time_ns, m);
+                }
             }
             return;
         }
+
+        case kMsgTypeInstrumentDef: {
+            InstrumentDefMsg m{};
+            if (decodeInstrumentDef(ev.msg_bytes, ev.msg_size, m)) {
+                const InstrumentDefRecord& rec = ref_store_.onInstrumentDef(ch, ev.pkt_send_time_ns, m);
+                if (callbacks_.on_instrument_def) {
+                    callbacks_.on_instrument_def(ch, rec);
+                }
+            }
+            return;
+        }
+
+        case kMsgTypeTradableInstrumentDef: {
+            TradableInstrumentDefMsg m{};
+            if (decodeTradableInstrumentDef(ev.msg_bytes, ev.msg_size, m)) {
+                const TradableInstrumentDefRecord* rec =
+                    ref_store_.onTradableInstrumentDef(ch, ev.pkt_send_time_ns, m);
+                if (rec && callbacks_.on_tradable_instrument_def) {
+                    callbacks_.on_tradable_instrument_def(ch, *rec);
+                }
+            }
+            return;
+        }
+
+        case kMsgTypeOrderStatsIntraday:
+            // Explicitly ignored per IOR_RefData specification (neither decoded nor persisted).
+            return;
 
         case kMsgTypeMarketStateContract: {
             MarketStateContractMsg m{};

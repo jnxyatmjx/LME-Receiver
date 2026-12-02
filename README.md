@@ -23,7 +23,7 @@ The service enforces a strict **three-layer single-direction pipeline** connecte
 3. **Layer 3 — Market Data Business Layer (`include/lme/business/`, `src/business/`)**
    - Consumes `SequencedEvent` only (zero awareness of IPs, ports, feed lines, or sequence numbers).
    - Little-endian binary decoders with strict per-type two's-complement `Null` sentinels (`0` and negative Carry/differential prices are never treated as `Null`) and 64-bit integer fixed-point `PRICE` (`10^6` scale) / `LegRatio` (`10^3` scale).
-   - Maintains `RefDataStore` (`300`, `301`, `302` + 29-byte legs, `305`, and bidirectional `MergedTradableInstrumentID` indices), `MarketStateTracker` (`311`, `312` permanent intraday override, `Pause` vs `Technical Halt`), `L1TopBookBuilder` (`321` overwrite + `327` clear), `L2AggBookBuilder` (15-level stateful `322` `New`/`Change`/`Delete` with implicit level shift/eviction, snapshot fill, `327` clear, and post-message O(1) invariant self-check), `TradeDeduplicator` (`341` 5-tuple dedup + fragment reassembly), `320` IOP/IOMP, and `351` EOD stats.
+   - Maintains `RefDataStore` (electronic `300`, `301`, `302` + 29-byte legs, `305`, bidirectional `MergedTradableInstrumentID` indices, plus isolated non-electronic `IOR_RefData` `303 InstrumentDefinition` keyed by `InstrumentID` and `304 TradableInstrumentDefinition` keyed by `TradableInstrumentID` with multi-message `FragmentReassembler`), `MarketStateTracker` (`311`, `312` permanent intraday override, `Pause` vs `Technical Halt`), `L1TopBookBuilder` (`321` overwrite + `327` clear), `L2AggBookBuilder` (15-level stateful `322` `New`/`Change`/`Delete` with implicit level shift/eviction, snapshot fill, `327` clear, and post-message O(1) invariant self-check), `TradeDeduplicator` (`341` 5-tuple dedup + fragment reassembly), `320` IOP/IOMP, `351` EOD stats, and explicit skip of `350` (`Order Statistics - Intraday`).
    - Reserves `IOrderBookBuilder` (for L3 `323–326`) and `IMessageHandler` extension points.
    - Emits decoded market data updates via `BusinessCallbacks` to optional downstream consumers such as `FileMarketDataSink` (`include/lme/persistence/file_market_data_sink.h`) for asynchronous CSV persistence without performing any disk I/O on `BizEngineThread`.
 
@@ -152,19 +152,64 @@ In all files, `ch_id` and `channel_name` are resolved from `ReceiverConfig` (`lo
    ch_id,channel_name,time_of_event,tradable_instrument_id,open_price_1e6,trade_high_1e6,trade_low_1e6,closing_price_1e6
    ```
 
+7. **`ContractDefinition.csv`** (MsgType `300`, Electronic `ContractDefMsg` — 19 columns, PK `contract_code`):
+   ```text
+   ch_id,channel_name,pkt_send_time,trading_venue,contract_code,name,contract_type,product_code,underlying_type,underlying_contract_code,trading_currency,settlement_type,settlement_pricing_method,exercise_style,lot_unit,lot_size,lot_size_type,price_type,first_trading_date
+   ```
+
+8. **`OutrightDefinition.csv`** (MsgType `301`, Electronic `OutrightDefMsg` — 29 columns, PK `tradable_instrument_id`):
+   ```text
+   ch_id,channel_name,pkt_send_time,trading_venue,tradable_instrument_id,merged_tradable_instrument_id,linked_tradable_instrument_id,product_code,contract_type,trading_currency,contract_code,expiry_date,prompt_type,strike_price_1e6,option_type,exercise_style,prompt_date_label,price_code,isin,cfi_code,market_code,market_segment_code,tick_size_id,lot_size,lot_size_type,last_trading_date,settlement_type,settlement_pricing_method,underlying_type
+   ```
+
+9. **`StrategyDefinition.csv`** (MsgType `302`, Electronic `StrategyDefMsg` — 24 columns, PK `tradable_instrument_id`):
+   ```text
+   ch_id,channel_name,pkt_send_time,trading_venue,tradable_instrument_id,merged_tradable_instrument_id,product_code,contract_type,trading_currency,strategy_type_code,contract_code,exercise_style,price_code,market_code,market_segment_code,tick_size_id,lot_size,lot_size_type,last_trading_date,settlement_type,settlement_pricing_method,underlying_type,strategy_leg_count,legs
+   ```
+   - `legs` encodes each 29-byte `StrategyLegDef` as `leg_number:leg_buy_sell:leg_ratio_1e3:leg_delta_hedge_price_1e6:leg_tradable_instrument_id`, separated by `;`.
+
+10. **`PriceLimits.csv`** (MsgType `305`, Electronic `PriceLimitsMsg` — 7 columns, PK `tradable_instrument_id`):
+    ```text
+    ch_id,channel_name,pkt_send_time,tradable_instrument_id,upper_price_limit_1e6,lower_price_limit_1e6,transaction_time
+    ```
+
+11. **`InstrumentDefinition.csv`** (MsgType `303`, `IOR_RefData` `InstrumentDefRecord` — 12 columns, PK `instrument_id`):
+    ```text
+    ch_id,channel_name,pkt_send_time,instrument_id,name,contract_code,underlying_instrument_id,expiry_date,strike_price_1e6,option_type,cfi_code,isin
+    ```
+    - Internal spaces in `name` (and `300` `name` / `lot_unit`) are converted to `_` with leading/trailing spaces and commas trimmed.
+
+12. **`TradableInstrumentDefinition.csv`** (MsgType `304`, `IOR_RefData` `TradableInstrumentDefRecord` — 31 columns, PK `tradable_instrument_id`):
+    ```text
+    ch_id,channel_name,pkt_send_time,tradable_instrument_id,instrument_id,trading_venue,business_days_to_expiry,last_trading_date,tick_size_id,contract_code,contract_type,instrument_type,trading_currency,market_code,market_segment_code,product_code,underlying_tradable_instrument_id,settlement_date,expiry_date,option_type,strike_price_1e6,cfi_code,isin,trade_at_reference,price_code,prompt_date_label,prompt_type,option_strike_relative_position,strategy_type_code,strategy_leg_count,legs
+    ```
+    - Multi-message `304` strategy definitions (`RemainingRecords` / `RecordCount`) are reassembled before persistence; `legs` uses the same `;`-delimited `leg_number:leg_buy_sell:leg_ratio_1e3:leg_delta_hedge_price_1e6:leg_tradable_instrument_id` format (empty for outrights). `option_strike_relative_position` (offset 122) is decoded and persisted as `uint32` (`0xFFFFFFFF` Null $\rightarrow$ empty). MsgType `350` (`Order Statistics - Intraday`) on `IOR_RefData` (`200/700`) is explicitly ignored and never persisted.
+
+### Reference Data Primary-Key Deduplication
+- All 6 reference-data CSV streams (`300`, `301`, `302`, `305`, `303`, `304`) enforce **intraday primary-key deduplication** on the writer thread (including seeding from any pre-existing `<YYYYMMDD>` CSV file on intraday process restart):
+  - Within the same `Europe/London` trading day (`YYYYMMDD`), each primary key (`contract_code` for `300`, `instrument_id` for `303`, `tradable_instrument_id` for `301/302/304/305`) is written on first arrival;
+  - Subsequent RFS snapshot replays with identical business columns (ignoring `pkt_send_time`) are skipped;
+  - If any business field changes intraday for an existing primary key, a new row is appended to the CSV.
+
 ### `persistence` Configuration Reference (`config/lme_receiver.yaml`)
 ```yaml
 persistence:
-  enabled: true              # Master switch (default: true)
-  base_dir: "mdlog"          # Root output directory (default: "mdlog")
-  flush_interval_ms: 1000    # Periodic stdio fflush interval in ms (default: 1000)
-  queue_capacity: 65536      # SPSC queue capacity, rounded up to power of 2 (default: 65536)
-  l1: true                   # Write TopOfBook.csv (default: true)
-  l2: true                   # Write AggBook.csv (default: true)
-  trade: true                # Write MarketDataTrade.csv (default: true)
-  instrument_state: true     # Write InstrumentState.csv (default: true)
-  indicative_open: true      # Write IndicativeOpen.csv (default: true)
-  eod_stats: true            # Write EodStats.csv (default: true)
+  enabled: true                   # Master switch (default: true)
+  base_dir: "mdlog"               # Root output directory (default: "mdlog")
+  flush_interval_ms: 1000         # Periodic stdio fflush interval in ms (default: 1000)
+  queue_capacity: 65536           # SPSC queue capacity, rounded up to power of 2 (default: 65536)
+  l1: true                        # Write TopOfBook.csv (default: true)
+  l2: true                        # Write AggBook.csv (default: true)
+  trade: true                     # Write MarketDataTrade.csv (default: true)
+  instrument_state: true          # Write InstrumentState.csv (default: true)
+  indicative_open: true           # Write IndicativeOpen.csv (default: true)
+  eod_stats: true                 # Write EodStats.csv (default: true)
+  contract_def: true              # Write ContractDefinition.csv (default: true)
+  outright_def: true              # Write OutrightDefinition.csv (default: true)
+  strategy_def: true              # Write StrategyDefinition.csv (default: true)
+  price_limits: true              # Write PriceLimits.csv (default: true)
+  instrument_def: true            # Write InstrumentDefinition.csv (default: true)
+  tradable_instrument_def: true   # Write TradableInstrumentDefinition.csv (default: true)
 ```
 
 ---

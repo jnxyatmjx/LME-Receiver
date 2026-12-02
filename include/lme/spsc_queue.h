@@ -15,6 +15,9 @@ namespace lme::md {
 // so zero malloc occurs in the hot path while untouched virtual pages consume zero RSS.
 inline constexpr size_t kDefaultLayerQueueCapacity = 65536;
 
+// Default Layer 2 -> Layer 3 SPSC ring capacity sized for full-round RFS snapshot cutover bursts (262,144 slots = 2^18).
+inline constexpr size_t kDefaultArbToBizQueueCapacity = 262144;
+
 template <typename T>
 class SpscQueue {
     static_assert(std::is_trivially_copyable_v<T>, "SpscQueue<T> requires trivially copyable T");

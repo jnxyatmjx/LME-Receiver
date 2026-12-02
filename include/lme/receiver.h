@@ -26,8 +26,11 @@ namespace lme::md {
 class LmeReceiver {
 public:
     explicit LmeReceiver(const ReceiverConfig& cfg,
-                         BusinessCallbacks callbacks = {},
-                         size_t queue_capacity = kDefaultLayerQueueCapacity);
+                         BusinessCallbacks callbacks = {});
+    LmeReceiver(const ReceiverConfig& cfg,
+                BusinessCallbacks callbacks,
+                size_t rx_queue_capacity,
+                size_t arb_to_biz_queue_capacity = 0);
     ~LmeReceiver();
 
     LmeReceiver(const LmeReceiver&) = delete;
@@ -54,6 +57,8 @@ public:
     RxEngine& rxEngine() noexcept { return rx_engine_; }
     RecoveryCoordinator& recoveryCoordinator() noexcept { return coordinator_; }
     BusinessEngine& businessEngine() noexcept { return biz_engine_; }
+    size_t rxToArbQueueCapacity() const noexcept { return rx_to_arb_queue_.capacity(); }
+    size_t arbToBizQueueCapacity() const noexcept { return arb_to_biz_queue_.capacity(); }
 
 private:
     class RawQueueSink final : public IRawPacketSink {

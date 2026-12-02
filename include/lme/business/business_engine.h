@@ -45,14 +45,20 @@ public:
 };
 
 struct BusinessCallbacks {
-    std::function<void(LogicalChannelIndex, const L1Quote&)>                on_l1_quote;
-    std::function<void(LogicalChannelIndex, const L2Book&)>                 on_l2_book;
-    std::function<void(LogicalChannelIndex, const TradeRecord&)>            on_trade;
-    std::function<void(LogicalChannelIndex, const InstrumentMarketState&)>  on_instrument_state;
-    std::function<void(LogicalChannelIndex, const IndicativeOpeningState&)> on_indicative_open;
-    std::function<void(LogicalChannelIndex, const EodTradeStats&)>          on_eod_stats;
+    std::function<void(LogicalChannelIndex, const L1Quote&)>                        on_l1_quote;
+    std::function<void(LogicalChannelIndex, const L2Book&)>                         on_l2_book;
+    std::function<void(LogicalChannelIndex, const TradeRecord&)>                    on_trade;
+    std::function<void(LogicalChannelIndex, const InstrumentMarketState&)>          on_instrument_state;
+    std::function<void(LogicalChannelIndex, const IndicativeOpeningState&)>         on_indicative_open;
+    std::function<void(LogicalChannelIndex, const EodTradeStats&)>                  on_eod_stats;
+    std::function<void(LogicalChannelIndex, uint64_t, const ContractDefMsg&)>       on_contract_def;
+    std::function<void(LogicalChannelIndex, uint64_t, const OutrightDefMsg&)>       on_outright_def;
+    std::function<void(LogicalChannelIndex, uint64_t, const StrategyDefMsg&)>       on_strategy_def;
+    std::function<void(LogicalChannelIndex, uint64_t, const PriceLimitsMsg&)>       on_price_limits;
+    std::function<void(LogicalChannelIndex, const InstrumentDefRecord&)>            on_instrument_def;
+    std::function<void(LogicalChannelIndex, const TradableInstrumentDefRecord&)>    on_tradable_instrument_def;
     // Invoked when L2 invariant self-check fails so Layer 2 initiates single-channel RFS rebuild.
-    std::function<void(LogicalChannelIndex)>                                request_channel_resync;
+    std::function<void(LogicalChannelIndex)>                                        request_channel_resync;
 };
 
 // Layer 3 Market Data Business Engine (DESIGN 2.1, 2.2, 7.1–7.3).

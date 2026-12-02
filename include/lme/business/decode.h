@@ -14,6 +14,8 @@ namespace lme::md {
 inline constexpr uint16_t kMsgTypeContractDef            = 300;
 inline constexpr uint16_t kMsgTypeOutrightDef            = 301;
 inline constexpr uint16_t kMsgTypeStrategyDef            = 302;
+inline constexpr uint16_t kMsgTypeInstrumentDef          = 303;
+inline constexpr uint16_t kMsgTypeTradableInstrumentDef  = 304;
 inline constexpr uint16_t kMsgTypePriceLimits            = 305;
 inline constexpr uint16_t kMsgTypeMarketStateContract    = 311;
 inline constexpr uint16_t kMsgTypeMarketStateInstrument  = 312;
@@ -27,6 +29,7 @@ inline constexpr uint16_t kMsgTypeOrderExecuted          = 326;
 inline constexpr uint16_t kMsgTypeOrderBookClear         = 327;
 inline constexpr uint16_t kMsgTypeQuoteRequest           = 329;
 inline constexpr uint16_t kMsgTypeMarketDataTrade        = 341;
+inline constexpr uint16_t kMsgTypeOrderStatsIntraday     = 350;
 inline constexpr uint16_t kMsgTypeTradeStatsEod          = 351;
 inline constexpr uint16_t kMsgTypeTradeStatsIntraday     = 352;
 
@@ -198,6 +201,56 @@ struct PriceLimitsMsg {
     uint64_t transaction_time = 0;
 };
 
+// 5.1.1 Instrument Definition (303) — Fixed 103 bytes
+struct InstrumentDefMsg {
+    static constexpr uint16_t kFixedSize = 103;
+    uint64_t instrument_id = 0;
+    char     name[41]{};
+    char     contract_code[13]{};
+    uint64_t underlying_instrument_id = kNullUint64;
+    uint32_t expiry_date = kNullUint32;
+    int64_t  strike_price = kNullInt64;
+    char     option_type = ' ';
+    char     cfi_code[7]{};
+    char     isin[13]{};
+};
+
+// 5.1.2 Tradable Instrument Definition (304) — 138 + 29 * RecordCount bytes
+struct TradableInstrumentDefMsg {
+    static constexpr uint16_t kHeaderSize = 138;
+    static constexpr size_t   kMaxInlineLegs = 46; // (1484 - 138) / 29 == 46
+    uint64_t tradable_instrument_id = 0;
+    uint64_t instrument_id = kNullUint64;
+    char     trading_venue[3]{};
+    uint32_t business_days_to_expiry = kNullUint32;
+    uint32_t last_trading_date = kNullUint32;
+    uint32_t tick_size_id = kNullUint32;
+    char     contract_code[13]{};
+    char     contract_type = ' ';
+    char     instrument_type = ' ';
+    char     trading_currency[4]{};
+    char     market_code[5]{};
+    char     market_segment_code[13]{};
+    char     product_code[3]{};
+    uint64_t underlying_tradable_instrument_id = kNullUint64;
+    uint32_t settlement_date = kNullUint32;
+    uint32_t expiry_date = kNullUint32;
+    char     option_type = ' ';
+    int64_t  strike_price = kNullInt64;
+    char     cfi_code[7]{};
+    char     isin[13]{};
+    uint8_t  trade_at_reference = 0;
+    char     price_code[3]{};
+    char     prompt_date_label[7]{};
+    char     prompt_type = ' ';
+    uint32_t option_strike_relative_position = kNullUint32;
+    uint32_t strategy_type_code = kNullUint32;
+    uint16_t remaining_records = 0;
+    uint16_t record_count = 0;
+    uint32_t strategy_leg_count = 0;
+    std::array<StrategyLegDef, kMaxInlineLegs> legs{};
+};
+
 // 4.2.1 Market State - Contract (311) — Fixed 46 bytes
 struct MarketStateContractMsg {
     static constexpr uint16_t kFixedSize = 46;
@@ -343,6 +396,8 @@ bool decodeContractDef(const uint8_t* bytes, uint16_t size, ContractDefMsg& out)
 bool decodeOutrightDef(const uint8_t* bytes, uint16_t size, OutrightDefMsg& out) noexcept;
 bool decodeStrategyDef(const uint8_t* bytes, uint16_t size, StrategyDefMsg& out) noexcept;
 bool decodePriceLimits(const uint8_t* bytes, uint16_t size, PriceLimitsMsg& out) noexcept;
+bool decodeInstrumentDef(const uint8_t* bytes, uint16_t size, InstrumentDefMsg& out) noexcept;
+bool decodeTradableInstrumentDef(const uint8_t* bytes, uint16_t size, TradableInstrumentDefMsg& out) noexcept;
 bool decodeMarketStateContract(const uint8_t* bytes, uint16_t size, MarketStateContractMsg& out) noexcept;
 bool decodeMarketStateInstrument(const uint8_t* bytes, uint16_t size, MarketStateInstrumentMsg& out) noexcept;
 bool decodeIndicativeOpeningPrice(const uint8_t* bytes, uint16_t size, IndicativeOpeningPriceMsg& out) noexcept;

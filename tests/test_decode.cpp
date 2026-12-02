@@ -176,6 +176,80 @@ void testAllMessageDecodersAndBounds() {
         LME_ASSERT(decodeTradeStatsEod(raw351.data(), 54, m351));
         LME_ASSERT(m351.closing_price == 9510000000LL);
     }
+
+    // 303 Instrument Definition (103B) & 304 Tradable Instrument Definition (138 + 29 * RecordCount)
+    {
+        // 303 Futures outright (Null underlying & strike, space option_type)
+        auto raw303_fut = buildInstrumentDefMsg(11111, "PB Lead Futures 20261216", "PBDF",
+                                                kNullUint64, 20261216, kNullInt64, ' ', "FCEPSX", "GB00LME00303");
+        LME_ASSERT(raw303_fut.size() == 103);
+        InstrumentDefMsg m303{};
+        LME_ASSERT(decodeInstrumentDef(raw303_fut.data(), static_cast<uint16_t>(raw303_fut.size()), m303));
+        LME_ASSERT(m303.instrument_id == 11111ULL);
+        LME_ASSERT(std::string(m303.name) == "PB Lead Futures 20261216");
+        LME_ASSERT(std::string(m303.contract_code) == "PBDF");
+        LME_ASSERT(isNullUint64(m303.underlying_instrument_id));
+        LME_ASSERT(m303.expiry_date == 20261216u);
+        LME_ASSERT(isNullPrice(m303.strike_price));
+        LME_ASSERT(m303.option_type == ' ');
+        LME_ASSERT(std::string(m303.cfi_code) == "FCEPSX");
+        LME_ASSERT(std::string(m303.isin) == "GB00LME00303");
+        LME_ASSERT(!decodeInstrumentDef(raw303_fut.data(), 102, m303));
+        LME_ASSERT(!decodeInstrumentDef(raw303_fut.data(), 104, m303));
+
+        // 303 Option strike
+        auto raw303_opt = buildInstrumentDefMsg(22222, "PB Option Call 2150.5", "PBDO",
+                                                11111, 20261216, 2150500000LL, 'C', "OCAFPS", "");
+        LME_ASSERT(decodeInstrumentDef(raw303_opt.data(), static_cast<uint16_t>(raw303_opt.size()), m303));
+        LME_ASSERT(m303.instrument_id == 22222ULL);
+        LME_ASSERT(m303.underlying_instrument_id == 11111ULL);
+        LME_ASSERT(m303.strike_price == 2150500000LL);
+        LME_ASSERT(m303.option_type == 'C');
+        LME_ASSERT(std::string(m303.isin).empty());
+
+        // 304 Outright (RecordCount = 0 -> exact 138 bytes, uint32 OptionStrikeRelativePosition)
+        auto raw304_out = buildTradableInstrumentDefMsg(
+            97300, 22222, "IO", kNullUint32, 20261202, 5, "PBDO", 'O', 'O', "USD", "LME", "Base", "PB",
+            96200, 20261216, 20261216, 'C', 2150500000LL, "OCAFPS", "GB00LME00304",
+            0, "", "M12", 'S', 0u, kNullUint32, 0, {}, 0);
+        LME_ASSERT(raw304_out.size() == 138);
+        TradableInstrumentDefMsg m304{};
+        LME_ASSERT(decodeTradableInstrumentDef(raw304_out.data(), static_cast<uint16_t>(raw304_out.size()), m304));
+        LME_ASSERT(m304.tradable_instrument_id == 97300ULL);
+        LME_ASSERT(m304.instrument_id == 22222ULL);
+        LME_ASSERT(std::string(m304.trading_venue) == "IO");
+        LME_ASSERT(isNullUint32(m304.business_days_to_expiry));
+        LME_ASSERT(m304.contract_type == 'O' && m304.instrument_type == 'O');
+        LME_ASSERT(m304.underlying_tradable_instrument_id == 96200ULL);
+        LME_ASSERT(m304.strike_price == 2150500000LL);
+        LME_ASSERT(m304.option_strike_relative_position == 0u);
+        LME_ASSERT(isNullUint32(m304.strategy_type_code));
+        LME_ASSERT(m304.record_count == 0 && m304.strategy_leg_count == 0);
+        LME_ASSERT(!decodeTradableInstrumentDef(raw304_out.data(), 137, m304));
+
+        // 304 Multi-fragment Strategy: StrategyLegCount=60, Fragment 1 carries RecordCount=46 (1472B),
+        // proving length check uses 138 + 29 * RecordCount rather than StrategyLegCount!
+        std::vector<StrategyLegDef> frag1_legs(46);
+        for (size_t i = 0; i < 46; ++i) {
+            frag1_legs[i] = {static_cast<uint32_t>(i + 1), (i % 2 == 0 ? 'B' : 'S'),
+                             1000ULL, -1250000LL, static_cast<uint64_t>(90000 + i)};
+        }
+        auto raw304_f1 = buildTradableInstrumentDefMsg(
+            98500, kNullUint64, "RK", 20, 20261214, 1, "PBDF", 'F', 'S', "USD", "LME", "Base", "PB",
+            kNullUint64, kNullUint32, kNullUint32, ' ', kNullInt64, "", "",
+            0, "", "", ' ', kNullUint32, 2u, 60, frag1_legs, 60);
+        LME_ASSERT(raw304_f1.size() == 138 + 29 * 46);
+        LME_ASSERT(decodeTradableInstrumentDef(raw304_f1.data(), static_cast<uint16_t>(raw304_f1.size()), m304));
+        LME_ASSERT(m304.remaining_records == 60);
+        LME_ASSERT(m304.record_count == 46);
+        LME_ASSERT(m304.strategy_leg_count == 60);
+        LME_ASSERT(m304.legs[45].leg_number == 46u);
+        LME_ASSERT(m304.legs[45].leg_delta_hedge_price == -1250000LL);
+
+        auto bad304 = raw304_f1;
+        bad304.pop_back();
+        LME_ASSERT(!decodeTradableInstrumentDef(bad304.data(), static_cast<uint16_t>(bad304.size()), m304));
+    }
 }
 
 void testFragmentReassemblerAndTradeDedupAndRefData() {
@@ -206,6 +280,60 @@ void testFragmentReassemblerAndTradeDedupAndRefData() {
     LME_ASSERT(store.resolveActiveInstrumentId(458) == 125);
     auto constituents = store.getMergedConstituents(125);
     LME_ASSERT(constituents.size() == 2);
+
+    // 303 & 304 namespace & container isolation in RefDataStore:
+    //   - 303 InstrumentID=125 does NOT collide with electronic TradableInstrumentID=125
+    //   - 304 TradableInstrumentID=97300 (CADF on IO) does NOT pollute getInstrumentsForContract("CADF")
+    //   - 2-fragment 60-leg 304 reassembles cleanly via FragmentReassembler
+    {
+        InstrumentDefMsg d303{};
+        auto b303 = buildInstrumentDefMsg(125, "CA 3M Prompt", "CADF", kNullUint64, 20230816);
+        LME_ASSERT(decodeInstrumentDef(b303.data(), static_cast<uint16_t>(b303.size()), d303));
+        store.onInstrumentDef(2, 555000ULL, d303);
+
+        LME_ASSERT(store.instrumentDefCount() == 1);
+        LME_ASSERT(store.findInstrumentDef(125) != nullptr);
+        LME_ASSERT(std::string(store.findInstrumentDef(125)->def.name) == "CA 3M Prompt");
+        LME_ASSERT(store.findInstrument(125) != nullptr);
+        LME_ASSERT(store.findInstrument(125)->prompt_date_label == "3M"); // Electronic 125 untouched!
+
+        TradableInstrumentDefMsg d304_io{};
+        auto b304_io = buildTradableInstrumentDefMsg(97300, 125, "IO", 40, 20230814, 3, "CADF");
+        LME_ASSERT(decodeTradableInstrumentDef(b304_io.data(), static_cast<uint16_t>(b304_io.size()), d304_io));
+        const auto* rec_io = store.onTradableInstrumentDef(2, 555001ULL, d304_io);
+        LME_ASSERT(rec_io != nullptr && rec_io->tradable_instrument_id == 97300ULL);
+        LME_ASSERT(store.nonElectronicTradableCount() == 1);
+        // Electronic contract->instrument index MUST NOT contain IO 97300!
+        const auto& cadf_elec = store.getInstrumentsForContract("CADF");
+        LME_ASSERT(cadf_elec.size() == 2);
+        LME_ASSERT(std::find(cadf_elec.begin(), cadf_elec.end(), 97300ULL) == cadf_elec.end());
+
+        // 2-fragment 60-leg 304 (46 + 14)
+        std::vector<StrategyLegDef> legs46(46), legs14(14);
+        for (size_t i = 0; i < 46; ++i) legs46[i] = {static_cast<uint32_t>(i + 1), 'B', 1000ULL, kNullInt64, 91000ULL + i};
+        for (size_t i = 0; i < 14; ++i) legs14[i] = {static_cast<uint32_t>(47 + i), 'S', 1000ULL, kNullInt64, 92000ULL + i};
+        auto bf304_1 = buildTradableInstrumentDefMsg(
+            98600, kNullUint64, "RK", 10, 20261214, 1, "CADF", 'F', 'S', "USD", "LME", "Base", "CA",
+            kNullUint64, kNullUint32, kNullUint32, ' ', kNullInt64, "", "",
+            0, "", "", ' ', kNullUint32, 2u, 60, legs46, 60);
+        auto bf304_2 = buildTradableInstrumentDefMsg(
+            98600, kNullUint64, "RK", 10, 20261214, 1, "CADF", 'F', 'S', "USD", "LME", "Base", "CA",
+            kNullUint64, kNullUint32, kNullUint32, ' ', kNullInt64, "", "",
+            0, "", "", ' ', kNullUint32, 2u, 14, legs14, 60);
+        TradableInstrumentDefMsg mf304_1{}, mf304_2{};
+        LME_ASSERT(decodeTradableInstrumentDef(bf304_1.data(), static_cast<uint16_t>(bf304_1.size()), mf304_1));
+        LME_ASSERT(decodeTradableInstrumentDef(bf304_2.data(), static_cast<uint16_t>(bf304_2.size()), mf304_2));
+        LME_ASSERT(store.onTradableInstrumentDef(2, 555002ULL, mf304_1) == nullptr); // Fragment 1 buffered
+        const auto* rec_strat = store.onTradableInstrumentDef(2, 555003ULL, mf304_2);
+        LME_ASSERT(rec_strat != nullptr && rec_strat->legs.size() == 60);
+        LME_ASSERT(rec_strat->legs[59].leg_number == 60u);
+
+        // Single-channel clear of IOR_RefData (ch 2) clears 303/304 while preserving electronic ch 0
+        store.clearChannel(2);
+        LME_ASSERT(store.instrumentDefCount() == 0);
+        LME_ASSERT(store.nonElectronicTradableCount() == 0);
+        LME_ASSERT(store.definedInstrumentCount() == 2);
+    }
 
     // TradeDeduplicator 5-tuple dedup + TaS/TaR 'D' -> 'S' + TradeCancelFlag=1 + fragmented 341
     TradeDeduplicator dedup;

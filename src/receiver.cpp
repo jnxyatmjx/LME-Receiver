@@ -16,13 +16,21 @@ inline void shortSleepNs(long ns) noexcept {
 } // namespace
 
 LmeReceiver::LmeReceiver(const ReceiverConfig& cfg,
+                         BusinessCallbacks callbacks)
+    : LmeReceiver(cfg,
+                  std::move(callbacks),
+                  kDefaultLayerQueueCapacity,
+                  kDefaultArbToBizQueueCapacity) {}
+
+LmeReceiver::LmeReceiver(const ReceiverConfig& cfg,
                          BusinessCallbacks callbacks,
-                         size_t queue_capacity)
+                         size_t rx_queue_capacity,
+                         size_t arb_to_biz_queue_capacity)
     : cfg_(cfg),
       metrics_(),
       logger_(4096),
-      rx_to_arb_queue_(queue_capacity),
-      arb_to_biz_queue_(queue_capacity),
+      rx_to_arb_queue_(rx_queue_capacity),
+      arb_to_biz_queue_(arb_to_biz_queue_capacity > 0 ? arb_to_biz_queue_capacity : rx_queue_capacity),
       raw_sink_(rx_to_arb_queue_, metrics_),
       seq_sink_(arb_to_biz_queue_, metrics_),
       igmp_manager_(cfg_, &logger_),

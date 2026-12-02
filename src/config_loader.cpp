@@ -430,6 +430,12 @@ ReceiverConfig parseReceiverConfigFromString(const std::string& yaml_text) {
             else if (key == "instrument_state") cfg.persistence.instrument_state = parseBool(val, line_no);
             else if (key == "indicative_open") cfg.persistence.indicative_open = parseBool(val, line_no);
             else if (key == "eod_stats") cfg.persistence.eod_stats = parseBool(val, line_no);
+            else if (key == "contract_def") cfg.persistence.contract_def = parseBool(val, line_no);
+            else if (key == "outright_def") cfg.persistence.outright_def = parseBool(val, line_no);
+            else if (key == "strategy_def") cfg.persistence.strategy_def = parseBool(val, line_no);
+            else if (key == "price_limits") cfg.persistence.price_limits = parseBool(val, line_no);
+            else if (key == "instrument_def") cfg.persistence.instrument_def = parseBool(val, line_no);
+            else if (key == "tradable_instrument_def") cfg.persistence.tradable_instrument_def = parseBool(val, line_no);
             else throw std::runtime_error("Unknown persistence key '" + key + "' at line " + std::to_string(line_no));
         } else if (section == Section::LogicalChannels || section == Section::Endpoints) {
             if (trimmed[0] == '-') {

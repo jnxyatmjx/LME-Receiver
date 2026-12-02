@@ -1,5 +1,6 @@
 #include "helpers/packet_builder.h"
 
+#include "lme/business/business_engine.h"
 #include "lme/recovery/recovery_coordinator.h"
 
 using namespace lme::md;
@@ -88,9 +89,98 @@ void testMarketChannelsHeldUntilParentRefDataReady() {
     LME_ASSERT(sink.countMessages(kMsgTypeMarketDataTrade) == 1);
 }
 
+// Verifies IOR_RefData (200/700, depends_on_ref: "") gate isolation:
+// 1. While IOR_RefData is stuck in Refreshing (700 snapshot not yet received), electronic L1/L2/TradeReplay
+//    bound to Core_Futures_RefData immediately transition to Normal as soon as Core_Futures_RefData is ready.
+// 2. When IOR_RefData 700 completes (303 -> 304 -> 350 -> 203), 303 & 304 populate BusinessEngine::refData()
+//    and 350 is explicitly ignored without incrementing biz_unhandled_msg_type_total.
+void testIndependentIorRefDataDoesNotBlockElectronicMarketChannels() {
+    auto cfg = makeStandardTestConfig(29800);
+    // Append IOR_RefData (logical channel index 6) with Realtime 200 & Refresh 700
+    cfg.logical_channels.push_back(
+        {"IOR_RefData", ChannelCategory::RefData, BookLevel::None, "C1,C2,C3,G1,G2,G3", ""});
+    uint16_t p = 29900;
+    for (FeedLine ln : {FeedLine::LineA, FeedLine::LineB}) {
+        EndpointConfig ep_rt{};
+        ep_rt.channel_name = "IOR_RefData";
+        ep_rt.ch_id = 200;
+        ep_rt.multicast_ip = "127.0.0.1";
+        ep_rt.port = p++;
+        ep_rt.stream_role = StreamRole::Realtime;
+        ep_rt.line = ln;
+        ep_rt.enabled = true;
+        cfg.endpoints.push_back(ep_rt);
+
+        EndpointConfig ep_rf{};
+        ep_rf.channel_name = "IOR_RefData";
+        ep_rf.ch_id = 700;
+        ep_rf.multicast_ip = "127.0.0.1";
+        ep_rf.port = p++;
+        ep_rf.stream_role = StreamRole::Refresh;
+        ep_rf.line = ln;
+        ep_rf.enabled = true;
+        cfg.endpoints.push_back(ep_rf);
+    }
+    resolveAndValidateConfig(cfg);
+
+    const LogicalChannelIndex core_ref_ch = 0;
+    const LogicalChannelIndex l1_ch       = 2;
+    const LogicalChannelIndex ior_ch      = 6;
+
+    MetricsRegistry metrics;
+    BusinessEngine biz(cfg, metrics);
+    RecoveryCoordinator coord(cfg, biz, metrics);
+    const uint64_t t_ns = 1000000000ULL;
+
+    LME_ASSERT(coord.channel(core_ref_ch).state() == ChannelRuntimeState::Refreshing);
+    LME_ASSERT(coord.channel(ior_ch).state() == ChannelRuntimeState::Refreshing);
+    LME_ASSERT(coord.channel(l1_ch).state() == ChannelRuntimeState::WaitRefDep);
+
+    // Core_Futures_RefData (615) and L1 (611) complete RFS while IOR_RefData (700) receives NOTHING
+    coord.processPacket(makeRawPacket(core_ref_ch, 615, StreamRole::Refresh, FeedLine::LineA,
+                                      buildHeartbeatPayload(0, t_ns)), t_ns);
+    coord.processPacket(makeRawPacket(core_ref_ch, 615, StreamRole::Refresh, FeedLine::LineA,
+                        buildXdpPacketPayload(1, t_ns, {
+                            buildOutrightDefMsg(8101, "CADF"),
+                            buildRefreshCompleteMsg(0)
+                        })), t_ns);
+
+    coord.processPacket(makeRawPacket(l1_ch, 611, StreamRole::Refresh, FeedLine::LineA,
+                                      buildHeartbeatPayload(0, t_ns)), t_ns);
+    coord.processPacket(makeRawPacket(l1_ch, 611, StreamRole::Refresh, FeedLine::LineA,
+                        buildXdpPacketPayload(1, t_ns, {
+                            buildTopOfBookMsg(8101, 9500 * kPriceScale, 10, 1, 10, 0, 0,
+                                              9505 * kPriceScale, 10, 1, 10, 0, 0, t_ns),
+                            buildRefreshCompleteMsg(0)
+                        })), t_ns);
+
+    // Electronic L1 is Normal and live despite IOR_RefData still waiting in Refreshing!
+    LME_ASSERT(coord.channel(core_ref_ch).state() == ChannelRuntimeState::Normal);
+    LME_ASSERT(coord.channel(l1_ch).state() == ChannelRuntimeState::Normal);
+    LME_ASSERT(coord.channel(ior_ch).state() == ChannelRuntimeState::Refreshing);
+    LME_ASSERT(biz.findL1Quote(8101) != nullptr);
+
+    // Now IOR_RefData (700) delivers full snapshot (303 -> 304 -> 350 -> 203)
+    coord.processPacket(makeRawPacket(ior_ch, 700, StreamRole::Refresh, FeedLine::LineA,
+                                      buildHeartbeatPayload(0, t_ns)), t_ns);
+    coord.processPacket(makeRawPacket(ior_ch, 700, StreamRole::Refresh, FeedLine::LineA,
+                        buildXdpPacketPayload(1, t_ns, {
+                            buildInstrumentDefMsg(33301, "PB 3M", "PBDF"),
+                            buildTradableInstrumentDefMsg(97301, 33301, "IO"),
+                            buildOrderStatsIntradayStubMsg(28),
+                            buildRefreshCompleteMsg(0)
+                        })), t_ns);
+
+    LME_ASSERT(coord.channel(ior_ch).state() == ChannelRuntimeState::Normal);
+    LME_ASSERT(biz.refData().findInstrumentDef(33301) != nullptr);
+    LME_ASSERT(biz.refData().findNonElectronicTradableInstrument(97301) != nullptr);
+    LME_ASSERT(metrics.biz_unhandled_msg_type_total.load(std::memory_order_relaxed) == 0);
+}
+
 } // namespace
 
 int main() {
     testMarketChannelsHeldUntilParentRefDataReady();
+    testIndependentIorRefDataDoesNotBlockElectronicMarketChannels();
     return 0;
 }

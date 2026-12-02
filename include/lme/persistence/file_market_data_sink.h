@@ -15,20 +15,27 @@
 #include <string>
 #include <thread>
 #include <type_traits>
+#include <unordered_map>
 #include <vector>
 
 namespace lme::md {
 
 enum class PersistStream : uint8_t {
-    TopOfBook       = 0,
-    AggBook         = 1,
-    MarketDataTrade = 2,
-    InstrumentState = 3,
-    IndicativeOpen  = 4,
-    EodStats        = 5
+    TopOfBook             = 0,
+    AggBook               = 1,
+    MarketDataTrade       = 2,
+    InstrumentState       = 3,
+    IndicativeOpen        = 4,
+    EodStats              = 5,
+    ContractDef           = 6,
+    OutrightDef           = 7,
+    StrategyDef           = 8,
+    PriceLimits           = 9,
+    InstrumentDef         = 10,
+    TradableInstrumentDef = 11
 };
 
-inline constexpr size_t kPersistStreamCount = 6;
+inline constexpr size_t kPersistStreamCount = 12;
 
 // Computes the Europe/London calendar trading day (YYYYMMDD) from an LME event timestamp (ns since Unix epoch).
 // Timezone implementation choice: Option (b) — self-contained statutory GMT/BST calendar calculation:
@@ -79,10 +86,17 @@ public:
     void onInstrumentState(LogicalChannelIndex ch_idx, const InstrumentMarketState& state) noexcept;
     void onIndicativeOpen(LogicalChannelIndex ch_idx, const IndicativeOpeningState& state) noexcept;
     void onEodStats(LogicalChannelIndex ch_idx, const EodTradeStats& stats) noexcept;
+    void onContractDef(LogicalChannelIndex ch_idx, uint64_t pkt_send_time_ns, const ContractDefMsg& msg) noexcept;
+    void onOutrightDef(LogicalChannelIndex ch_idx, uint64_t pkt_send_time_ns, const OutrightDefMsg& msg) noexcept;
+    void onStrategyDef(LogicalChannelIndex ch_idx, uint64_t pkt_send_time_ns, const StrategyDefMsg& msg) noexcept;
+    void onPriceLimits(LogicalChannelIndex ch_idx, uint64_t pkt_send_time_ns, const PriceLimitsMsg& msg) noexcept;
+    void onInstrumentDef(LogicalChannelIndex ch_idx, const InstrumentDefRecord& rec) noexcept;
+    void onTradableInstrumentDef(LogicalChannelIndex ch_idx, const TradableInstrumentDefRecord& rec) noexcept;
 
     uint64_t enqueuedCount() const noexcept { return enqueued_count_.load(std::memory_order_relaxed); }
     uint64_t writtenCount() const noexcept { return written_count_.load(std::memory_order_relaxed); }
     uint64_t droppedCount() const noexcept { return dropped_count_.load(std::memory_order_relaxed); }
+    uint64_t dedupSkippedCount() const noexcept { return dedup_skipped_count_.load(std::memory_order_relaxed); }
     size_t queueCapacity() const noexcept { return queue_.capacity(); }
 
     static const char* fileNameForStream(PersistStream stream) noexcept;
@@ -95,9 +109,10 @@ private:
     };
 
     struct StreamFileState {
-        std::FILE*                fp = nullptr;
-        uint32_t                  open_yyyymmdd = 0;
-        std::unique_ptr<char[]>   io_buf;
+        std::FILE*                                   fp = nullptr;
+        uint32_t                                     open_yyyymmdd = 0;
+        std::unique_ptr<char[]>                      io_buf;
+        std::unordered_map<std::string, std::string> ref_dedup;
     };
 
     void enqueueRecord(const PersistedRecord& rec) noexcept;
@@ -120,6 +135,7 @@ private:
     std::atomic<uint64_t>                 enqueued_count_{0};
     std::atomic<uint64_t>                 written_count_{0};
     std::atomic<uint64_t>                 dropped_count_{0};
+    std::atomic<uint64_t>                 dedup_skipped_count_{0};
 };
 
 } // namespace lme::md

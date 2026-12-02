@@ -33,6 +33,12 @@ persistence:
   instrument_state: true             # InstrumentState.csv (311/312)
   indicative_open: true              # IndicativeOpen.csv (320)
   eod_stats: true                    # EodStats.csv (351)
+  contract_def: true                 # ContractDefinition.csv (300)
+  outright_def: true                 # OutrightDefinition.csv (301)
+  strategy_def: true                 # StrategyDefinition.csv (302)
+  price_limits: true                 # PriceLimits.csv (305)
+  instrument_def: true               # InstrumentDefinition.csv (303)
+  tradable_instrument_def: true      # TradableInstrumentDefinition.csv (304)
 
 # Logical channel metadata and cross-channel reference data dependencies (DESIGN 3.3)
 logical_channels:
@@ -44,6 +50,11 @@ logical_channels:
   - name: "Growth_Futures_RefData"
     category: "RefData"
     product_group: "G1,G2,G3"
+    depends_on_ref: ""
+
+  - name: "IOR_RefData"
+    category: "RefData"
+    product_group: "C1,C2,C3,G1,G2,G3"
     depends_on_ref: ""
 
   - name: "Core_FuturesL1_TopBook"
@@ -68,7 +79,7 @@ logical_channels:
     product_group: "C1,C2,C3,G1,G2,G3,L1,A1"
     depends_on_ref: ""
 
-# Multicast subscription endpoints (18 production addresses + DR_Signal dual-line = 20 endpoints)
+# Multicast subscription endpoints (22 production addresses + DR_Signal dual-line = 24 endpoints)
 endpoints:
   # 1. Core_FuturesL1_TopBook (Realtime 111 / Refresh 611)
   - { channel_name: "Core_FuturesL1_TopBook",   ch_id: 111, multicast_ip: "224.0.240.11", port: 61000, stream_role: "Realtime", product_group: "C1",       line: "A", enabled: true  }
@@ -101,3 +112,9 @@ endpoints:
   # 6. DR_Signal (Site failover channel Ch-ID 81, DrSignal only, no Refresh)
   - { channel_name: "DR_Signal",                ch_id: 81,  multicast_ip: "224.0.240.1",  port: 61000, stream_role: "DrSignal", product_group: "ALL",      line: "A", enabled: true  }
   - { channel_name: "DR_Signal",                ch_id: 81,  multicast_ip: "224.0.241.1",  port: 61000, stream_role: "DrSignal", product_group: "ALL",      line: "B", enabled: true  }
+
+  # 7. IOR_RefData (Non-Electronic Reference Data: Realtime 200 / Refresh 700 — MsgType 303/304/350)
+  - { channel_name: "IOR_RefData",              ch_id: 200, multicast_ip: "224.0.240.83", port: 61000, stream_role: "Realtime", product_group: "C1,C2,C3,G1,G2,G3", line: "A", enabled: true  }
+  - { channel_name: "IOR_RefData",              ch_id: 200, multicast_ip: "224.0.241.83", port: 61000, stream_role: "Realtime", product_group: "C1,C2,C3,G1,G2,G3", line: "B", enabled: true  }
+  - { channel_name: "IOR_RefData",              ch_id: 700, multicast_ip: "224.0.240.84", port: 61000, stream_role: "Refresh",  product_group: "C1,C2,C3,G1,G2,G3", line: "A", enabled: true  }
+  - { channel_name: "IOR_RefData",              ch_id: 700, multicast_ip: "224.0.241.84", port: 61000, stream_role: "Refresh",  product_group: "C1,C2,C3,G1,G2,G3", line: "B", enabled: true  }

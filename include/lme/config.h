@@ -58,6 +58,12 @@ struct PersistenceConfig {
     bool        instrument_state = true;
     bool        indicative_open = true;
     bool        eod_stats = true;
+    bool        contract_def = true;
+    bool        outright_def = true;
+    bool        strategy_def = true;
+    bool        price_limits = true;
+    bool        instrument_def = true;
+    bool        tradable_instrument_def = true;
 };
 
 struct LogicalChannelConfig {

@@ -198,6 +198,81 @@ bool decodePriceLimits(const uint8_t* bytes, uint16_t size, PriceLimitsMsg& out)
     return true;
 }
 
+bool decodeInstrumentDef(const uint8_t* bytes, uint16_t size, InstrumentDefMsg& out) noexcept {
+    if (!checkHeader(bytes, size, kMsgTypeInstrumentDef, InstrumentDefMsg::kFixedSize) ||
+        size != InstrumentDefMsg::kFixedSize) {
+        return false;
+    }
+    out.instrument_id = readLeUint64(bytes + 4);
+    readAsciiFixed(bytes + 12, 40, out.name, sizeof(out.name));
+    readAsciiFixed(bytes + 52, 12, out.contract_code, sizeof(out.contract_code));
+    out.underlying_instrument_id = readLeUint64(bytes + 64);
+    out.expiry_date  = readLeUint32(bytes + 72);
+    out.strike_price = readLeInt64(bytes + 76);
+    out.option_type  = readAsciiChar(bytes + 84);
+    readAsciiFixed(bytes + 85, 6,  out.cfi_code, sizeof(out.cfi_code));
+    readAsciiFixed(bytes + 91, 12, out.isin, sizeof(out.isin));
+    return true;
+}
+
+bool decodeTradableInstrumentDef(const uint8_t* bytes, uint16_t size, TradableInstrumentDefMsg& out) noexcept {
+    if (!checkHeader(bytes, size, kMsgTypeTradableInstrumentDef, TradableInstrumentDefMsg::kHeaderSize)) {
+        return false;
+    }
+    const uint16_t record_count = readLeUint16(bytes + 132);
+    if (record_count > TradableInstrumentDefMsg::kMaxInlineLegs) {
+        return false;
+    }
+    const uint64_t expected_bytes =
+        static_cast<uint64_t>(TradableInstrumentDefMsg::kHeaderSize) +
+        static_cast<uint64_t>(record_count) * StrategyLegDef::kByteSize;
+    if (expected_bytes != size) {
+        return false;
+    }
+
+    out.tradable_instrument_id = readLeUint64(bytes + 4);
+    out.instrument_id          = readLeUint64(bytes + 12);
+    readAsciiFixed(bytes + 20, 2,  out.trading_venue, sizeof(out.trading_venue));
+    out.business_days_to_expiry = readLeUint32(bytes + 22);
+    out.last_trading_date       = readLeUint32(bytes + 26);
+    out.tick_size_id            = readLeUint32(bytes + 30);
+    readAsciiFixed(bytes + 34, 12, out.contract_code, sizeof(out.contract_code));
+    out.contract_type   = readAsciiChar(bytes + 46);
+    out.instrument_type = readAsciiChar(bytes + 47);
+    readAsciiFixed(bytes + 48, 3,  out.trading_currency, sizeof(out.trading_currency));
+    readAsciiFixed(bytes + 51, 4,  out.market_code, sizeof(out.market_code));
+    readAsciiFixed(bytes + 55, 12, out.market_segment_code, sizeof(out.market_segment_code));
+    readAsciiFixed(bytes + 67, 2,  out.product_code, sizeof(out.product_code));
+    out.underlying_tradable_instrument_id = readLeUint64(bytes + 69);
+    out.settlement_date                   = readLeUint32(bytes + 77);
+    out.expiry_date                       = readLeUint32(bytes + 81);
+    out.option_type                       = readAsciiChar(bytes + 85);
+    out.strike_price                      = readLeInt64(bytes + 86);
+    readAsciiFixed(bytes + 94,  6,  out.cfi_code, sizeof(out.cfi_code));
+    readAsciiFixed(bytes + 100, 12, out.isin, sizeof(out.isin));
+    out.trade_at_reference = readLeUint8(bytes + 112);
+    readAsciiFixed(bytes + 113, 2, out.price_code, sizeof(out.price_code));
+    readAsciiFixed(bytes + 115, 6, out.prompt_date_label, sizeof(out.prompt_date_label));
+    out.prompt_type                     = readAsciiChar(bytes + 121);
+    out.option_strike_relative_position = readLeUint32(bytes + 122);
+    out.strategy_type_code              = readLeUint32(bytes + 126);
+    out.remaining_records               = readLeUint16(bytes + 130);
+    out.record_count                    = record_count;
+    out.strategy_leg_count              = readLeUint32(bytes + 134);
+
+    size_t off = TradableInstrumentDefMsg::kHeaderSize;
+    for (uint16_t i = 0; i < record_count; ++i) {
+        StrategyLegDef& leg = out.legs[i];
+        leg.leg_number                 = readLeUint32(bytes + off + 0);
+        leg.leg_buy_sell               = readAsciiChar(bytes + off + 4);
+        leg.leg_ratio                  = readLeUint64(bytes + off + 5);
+        leg.leg_delta_hedge_price      = readLeInt64(bytes + off + 13);
+        leg.leg_tradable_instrument_id = readLeUint64(bytes + off + 21);
+        off += StrategyLegDef::kByteSize;
+    }
+    return true;
+}
+
 bool decodeMarketStateContract(const uint8_t* bytes, uint16_t size, MarketStateContractMsg& out) noexcept {
     if (!checkHeader(bytes, size, kMsgTypeMarketStateContract, MarketStateContractMsg::kFixedSize) ||
         size != MarketStateContractMsg::kFixedSize) {

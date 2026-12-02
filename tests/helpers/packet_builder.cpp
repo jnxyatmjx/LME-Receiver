@@ -206,6 +206,123 @@ std::vector<uint8_t> buildPriceLimitsMsg(uint64_t tradable_instrument_id,
     return m;
 }
 
+std::vector<uint8_t> buildInstrumentDefMsg(uint64_t instrument_id,
+                                           const std::string& name,
+                                           const std::string& contract_code,
+                                           uint64_t underlying_instrument_id,
+                                           uint32_t expiry_date,
+                                           int64_t strike_price,
+                                           char option_type,
+                                           const std::string& cfi_code,
+                                           const std::string& isin) {
+    std::vector<uint8_t> m;
+    m.reserve(InstrumentDefMsg::kFixedSize);
+    appendLeU16(m, InstrumentDefMsg::kFixedSize);
+    appendLeU16(m, kMsgTypeInstrumentDef);
+    appendLeU64(m, instrument_id);
+    appendAsciiPadded(m, name, 40);
+    appendAsciiPadded(m, contract_code, 12);
+    appendLeU64(m, underlying_instrument_id);
+    appendLeU32(m, expiry_date);
+    appendLeI64(m, strike_price);
+    appendLeU8(m, static_cast<uint8_t>(option_type));
+    appendAsciiPadded(m, cfi_code, 6);
+    appendAsciiPadded(m, isin, 12);
+    assert(m.size() == InstrumentDefMsg::kFixedSize);
+    return m;
+}
+
+std::vector<uint8_t> buildTradableInstrumentDefMsg(
+    uint64_t tradable_instrument_id,
+    uint64_t instrument_id,
+    const std::string& venue,
+    uint32_t business_days_to_expiry,
+    uint32_t last_trading_date,
+    uint32_t tick_size_id,
+    const std::string& contract_code,
+    char contract_type,
+    char instrument_type,
+    const std::string& currency,
+    const std::string& market_code,
+    const std::string& market_segment,
+    const std::string& product_code,
+    uint64_t underlying_tradable_id,
+    uint32_t settlement_date,
+    uint32_t expiry_date,
+    char option_type,
+    int64_t strike_price,
+    const std::string& cfi_code,
+    const std::string& isin,
+    uint8_t trade_at_reference,
+    const std::string& price_code,
+    const std::string& prompt_label,
+    char prompt_type,
+    uint32_t option_strike_rel_pos,
+    uint32_t strategy_type_code,
+    uint16_t remaining_records,
+    const std::vector<StrategyLegDef>& legs,
+    uint32_t strategy_leg_count) {
+    const uint16_t record_count = static_cast<uint16_t>(legs.size());
+    const uint16_t total_size = static_cast<uint16_t>(
+        TradableInstrumentDefMsg::kHeaderSize + record_count * StrategyLegDef::kByteSize);
+    std::vector<uint8_t> m;
+    m.reserve(total_size);
+    appendLeU16(m, total_size);
+    appendLeU16(m, kMsgTypeTradableInstrumentDef);
+    appendLeU64(m, tradable_instrument_id);
+    appendLeU64(m, instrument_id);
+    appendAsciiPadded(m, venue, 2);
+    appendLeU32(m, business_days_to_expiry);
+    appendLeU32(m, last_trading_date);
+    appendLeU32(m, tick_size_id);
+    appendAsciiPadded(m, contract_code, 12);
+    appendLeU8(m, static_cast<uint8_t>(contract_type));
+    appendLeU8(m, static_cast<uint8_t>(instrument_type));
+    appendAsciiPadded(m, currency, 3);
+    appendAsciiPadded(m, market_code, 4);
+    appendAsciiPadded(m, market_segment, 12);
+    appendAsciiPadded(m, product_code, 2);
+    appendLeU64(m, underlying_tradable_id);
+    appendLeU32(m, settlement_date);
+    appendLeU32(m, expiry_date);
+    appendLeU8(m, static_cast<uint8_t>(option_type));
+    appendLeI64(m, strike_price);
+    appendAsciiPadded(m, cfi_code, 6);
+    appendAsciiPadded(m, isin, 12);
+    appendLeU8(m, trade_at_reference);
+    appendAsciiPadded(m, price_code, 2);
+    appendAsciiPadded(m, prompt_label, 6);
+    appendLeU8(m, static_cast<uint8_t>(prompt_type));
+    appendLeU32(m, option_strike_rel_pos);
+    appendLeU32(m, strategy_type_code);
+    appendLeU16(m, remaining_records);
+    appendLeU16(m, record_count);
+    appendLeU32(m, strategy_leg_count);
+    for (const auto& leg : legs) {
+        appendLeU32(m, leg.leg_number);
+        appendLeU8(m, static_cast<uint8_t>(leg.leg_buy_sell));
+        appendLeU64(m, leg.leg_ratio);
+        appendLeI64(m, leg.leg_delta_hedge_price);
+        appendLeU64(m, leg.leg_tradable_instrument_id);
+    }
+    assert(m.size() == total_size);
+    return m;
+}
+
+std::vector<uint8_t> buildOrderStatsIntradayStubMsg(uint16_t total_size) {
+    if (total_size < 4) {
+        total_size = 4;
+    }
+    std::vector<uint8_t> m;
+    m.reserve(total_size);
+    appendLeU16(m, total_size);
+    appendLeU16(m, kMsgTypeOrderStatsIntraday);
+    while (m.size() < total_size) {
+        m.push_back(0u);
+    }
+    return m;
+}
+
 std::vector<uint8_t> buildMarketStateContractMsg(const std::string& contract_code,
                                                  uint8_t trading_state,
                                                  char condition,

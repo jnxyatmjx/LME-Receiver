@@ -22,6 +22,24 @@ recovery_policy:
   seq_reset_dedup_window_ms: 5000
   realtime_spool_capacity_msgs: 262144
 
+persistence:
+  enabled: true
+  base_dir: "mdlog"
+  flush_interval_ms: 1000
+  queue_capacity: 65536
+  l1: true
+  l2: true
+  trade: true
+  instrument_state: true
+  indicative_open: true
+  eod_stats: true
+  contract_def: true
+  outright_def: true
+  strategy_def: true
+  price_limits: true
+  instrument_def: true
+  tradable_instrument_def: true
+
 logical_channels:
   - name: "Core_Futures_RefData"
     category: "RefData"
@@ -31,6 +49,11 @@ logical_channels:
   - name: "Growth_Futures_RefData"
     category: "RefData"
     product_group: "G1,G2,G3"
+    depends_on_ref: ""
+
+  - name: "IOR_RefData"
+    category: "RefData"
+    product_group: "C1,C2,C3,G1,G2,G3"
     depends_on_ref: ""
 
   - name: "Core_FuturesL1_TopBook"
@@ -87,3 +110,9 @@ endpoints:
   # 6. DR_Signal (Ch-ID 81)
   - { channel_name: "DR_Signal",                ch_id: 81,  multicast_ip: "224.0.230.1",  port: 51000, stream_role: "DrSignal", product_group: "ALL",      line: "A", enabled: true  }
   - { channel_name: "DR_Signal",                ch_id: 81,  multicast_ip: "224.0.231.1",  port: 51000, stream_role: "DrSignal", product_group: "ALL",      line: "B", enabled: true  }
+
+  # 7. IOR_RefData (Realtime 200 / Refresh 700)
+  - { channel_name: "IOR_RefData",              ch_id: 200, multicast_ip: "224.0.230.83", port: 51000, stream_role: "Realtime", product_group: "C1,C2,C3,G1,G2,G3", line: "A", enabled: true  }
+  - { channel_name: "IOR_RefData",              ch_id: 200, multicast_ip: "224.0.231.83", port: 51000, stream_role: "Realtime", product_group: "C1,C2,C3,G1,G2,G3", line: "B", enabled: true  }
+  - { channel_name: "IOR_RefData",              ch_id: 700, multicast_ip: "224.0.230.84", port: 51000, stream_role: "Refresh",  product_group: "C1,C2,C3,G1,G2,G3", line: "A", enabled: true  }
+  - { channel_name: "IOR_RefData",              ch_id: 700, multicast_ip: "224.0.231.84", port: 51000, stream_role: "Refresh",  product_group: "C1,C2,C3,G1,G2,G3", line: "B", enabled: true  }
