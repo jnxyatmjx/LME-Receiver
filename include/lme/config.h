@@ -42,7 +42,9 @@ struct RecoveryPolicyConfig {
     uint64_t    channel_blackout_ms = 10000;
     uint64_t    intraday_restart_blackout_ms = 30000;
     uint64_t    rfs_snapshot_interval_expected_ms = 45000;
-    uint64_t    rfs_cycle_timeout_ms = 100000;
+    // Global 300s (~2x measured ~150s IOR_RefData Ch-ID 700 round; measured from round anchor).
+    // Trade-off: a genuinely stuck RFS on a ~45s-round channel takes up to 5 min to report timeout.
+    uint64_t    rfs_cycle_timeout_ms = 300000;
     uint64_t    seq_reset_dedup_window_ms = 5000;
     uint32_t    realtime_spool_capacity_msgs = 262144;
 };

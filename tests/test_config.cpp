@@ -26,7 +26,11 @@ void testShippedProductionAndTestBYamlConfigs() {
     LME_ASSERT(prod.recovery_policy.gap_arbitration_wait_ms == 50);
     LME_ASSERT(prod.recovery_policy.max_small_gap_msgs == 128);
     LME_ASSERT(prod.recovery_policy.intraday_restart_blackout_ms == 30000);
-    LME_ASSERT(prod.recovery_policy.rfs_cycle_timeout_ms == 100000);
+    LME_ASSERT(prod.recovery_policy.rfs_snapshot_interval_expected_ms == 45000);
+    LME_ASSERT(prod.recovery_policy.rfs_cycle_timeout_ms == 300000);
+    LME_ASSERT(testb.recovery_policy.rfs_snapshot_interval_expected_ms == 45000);
+    LME_ASSERT(testb.recovery_policy.rfs_cycle_timeout_ms == 300000);
+    LME_ASSERT(ReceiverConfig{}.recovery_policy.rfs_cycle_timeout_ms == 300000);
 
     // Both shipped configs define the 7 logical channels and 24 multicast endpoints (including IOR_RefData 200/700)
     LME_ASSERT(prod.logical_channels.size() == 7);

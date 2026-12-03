@@ -100,7 +100,9 @@ private:
     };
 
     void clearRoundBuffers() noexcept;
-    RfsPacketOutcome abortCurrentRound(bool restart_from_203, uint32_t boundary_seq_203) noexcept;
+    RfsPacketOutcome abortCurrentRound(bool restart_from_203,
+                                       uint32_t boundary_seq_203,
+                                       uint64_t mono_now_ns = 0) noexcept;
     bool appendSnapshotMessage(uint16_t ch_id,
                                uint32_t seq_num,
                                uint64_t pkt_send_time_ns,
@@ -150,6 +152,9 @@ private:
     RfsSyncState state_ = RfsSyncState::Idle;
     uint32_t     expected_seq_ = 0;
     bool         allow_seq_one_anchor_ = false;
+    // Invariant: measures one anchored round (reset unconditionally on every SeekingBoundary ->
+    // Collecting anchor and round re-anchor), not elapsed time since startSync(). Prior to the
+    // first anchor (or after timeout resets to SeekingBoundary), bounds boundary search.
     uint64_t     sync_start_mono_ns_ = 0;
     uint32_t     consecutive_timeouts_ = 0;
 

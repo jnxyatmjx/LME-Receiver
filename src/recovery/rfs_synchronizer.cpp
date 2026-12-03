@@ -139,7 +139,9 @@ bool RfsSynchronizer::isDuplicateRefreshReset(uint32_t pkt_seq,
     return true;
 }
 
-RfsPacketOutcome RfsSynchronizer::abortCurrentRound(bool restart_from_203, uint32_t boundary_seq_203) noexcept {
+RfsPacketOutcome RfsSynchronizer::abortCurrentRound(bool restart_from_203,
+                                                    uint32_t boundary_seq_203,
+                                                    uint64_t mono_now_ns) noexcept {
     metrics_.channels[ch_idx_].rfs_aborted_gap.fetch_add(1, std::memory_order_relaxed);
     if (logger_) {
         logger_->log(AsyncLogger::Producer::Recovery, LogSeverity::Warn,
@@ -151,6 +153,8 @@ RfsPacketOutcome RfsSynchronizer::abortCurrentRound(bool restart_from_203, uint3
         state_ = RfsSyncState::Collecting;
         expected_seq_ = boundary_seq_203 + 1u;
         allow_seq_one_anchor_ = false;
+        // Invariant: cycle timeout measures one anchored round, not time since sync start.
+        sync_start_mono_ns_ = mono_now_ns;
     } else {
         state_ = RfsSyncState::SeekingBoundary;
         expected_seq_ = 0;
@@ -322,6 +326,8 @@ RfsPacketOutcome RfsSynchronizer::onRefreshPacket(const RawPacketEvent& pkt, uin
                 state_ = RfsSyncState::Collecting;
                 expected_seq_ = new_seq_no;
                 allow_seq_one_anchor_ = false;
+                // Invariant: cycle timeout measures one anchored round, not time since sync start.
+                sync_start_mono_ns_ = mono_now_ns;
                 if (logger_) {
                     logger_->log(AsyncLogger::Producer::Recovery, LogSeverity::Warn,
                                  "Refresh-stream Sequence Reset (100) on channel=%s; cleared RFS buffer only",
@@ -371,17 +377,19 @@ RfsPacketOutcome RfsSynchronizer::onRefreshPacket(const RawPacketEvent& pkt, uin
                 allow_seq_one_anchor_ = false;
             }
             state_ = RfsSyncState::Collecting;
+            // Invariant: cycle timeout measures one anchored round, not time since sync start.
+            sync_start_mono_ns_ = mono_now_ns;
             return RfsPacketOutcome::None;
         }
 
         if (state_ == RfsSyncState::Collecting) {
             if (reorder_gap_active_ && mono_now_ns >= reorder_gap_start_mono_ns_ &&
                 (mono_now_ns - reorder_gap_start_mono_ns_) >= reorder_wait_ns_) {
-                return abortCurrentRound(reorder_has_203_, reorder_203_seq_);
+                return abortCurrentRound(reorder_has_203_, reorder_203_seq_, mono_now_ns);
             }
             if (expected_seq_ > 1u && !allow_seq_one_anchor_ && hdr.seq_num >= expected_seq_) {
                 if (reorder_wait_ns_ == 0 || (hdr.seq_num - expected_seq_) >= kReorderCapacity) {
-                    return abortCurrentRound(false, 0);
+                    return abortCurrentRound(false, 0, mono_now_ns);
                 }
                 if (!reorder_gap_active_) {
                     reorder_gap_active_ = true;
@@ -415,6 +423,8 @@ RfsPacketOutcome RfsSynchronizer::onRefreshPacket(const RawPacketEvent& pkt, uin
                 expected_seq_ = cur_seq + 1u;
                 allow_seq_one_anchor_ = false;
                 state_ = RfsSyncState::Collecting;
+                // Invariant: cycle timeout measures one anchored round, not time since sync start.
+                sync_start_mono_ns_ = mono_now_ns;
             }
             // Case 3: non-203 messages in SeekingBoundary belong to an incomplete mid-round and are discarded.
             continue;
@@ -430,12 +440,14 @@ RfsPacketOutcome RfsSynchronizer::onRefreshPacket(const RawPacketEvent& pkt, uin
                 if (timed_out || next_round_started) {
                     const bool has_203 = reorder_has_203_;
                     const uint32_t b203 = reorder_203_seq_;
-                    outcome = abortCurrentRound(has_203, b203);
+                    outcome = abortCurrentRound(has_203, b203, mono_now_ns);
                     if (!has_203) {
                         // Now back in SeekingBoundary; check if this message itself is 203!
                         if (mtype == kMsgTypeRefreshComplete) {
                             expected_seq_ = cur_seq + 1u;
                             state_ = RfsSyncState::Collecting;
+                            // Invariant: cycle timeout measures one anchored round, not time since sync start.
+                            sync_start_mono_ns_ = mono_now_ns;
                         }
                         continue;
                     }
@@ -470,7 +482,7 @@ RfsPacketOutcome RfsSynchronizer::onRefreshPacket(const RawPacketEvent& pkt, uin
                 const uint32_t gap_span = cur_seq - expected_seq_;
                 if (reorder_wait_ns_ == 0 || gap_span >= kReorderCapacity) {
                     const bool is_203 = (mtype == kMsgTypeRefreshComplete);
-                    outcome = abortCurrentRound(is_203, cur_seq);
+                    outcome = abortCurrentRound(is_203, cur_seq, mono_now_ns);
                 } else {
                     insertReorderSlot(pkt.ch_id, cur_seq, hdr.send_time, pkt.rx_hw_ns,
                                       mtype, msize, mptr, mono_now_ns);
@@ -492,7 +504,7 @@ RfsPacketOutcome RfsSynchronizer::onTimerTick(uint64_t mono_now_ns) noexcept {
     if (state_ == RfsSyncState::Collecting && reorder_gap_active_) {
         if (mono_now_ns >= reorder_gap_start_mono_ns_ &&
             (mono_now_ns - reorder_gap_start_mono_ns_) >= reorder_wait_ns_) {
-            out = abortCurrentRound(reorder_has_203_, reorder_203_seq_);
+            out = abortCurrentRound(reorder_has_203_, reorder_203_seq_, mono_now_ns);
         }
     }
 

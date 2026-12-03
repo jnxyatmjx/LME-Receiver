@@ -126,10 +126,10 @@ void testThreeRfsBoundaryCasesAndMidRoundLossAndCutover() {
 
     // ------------------------------------------------------------------------
     // rfs_cycle_timeout_ms test on L1 (611) + TradeReplay (614) one-round IDLE_SYNCED:
-    // Advance 105s in 15s steps while keeping RefData (115) heartbeats alive so upstream blackout
-    // (30s all-channel silence) is not triggered while L1 (611) RFS times out (> 100s)!
+    // Advance 315s in 15s steps while keeping RefData (115) heartbeats alive so upstream blackout
+    // (30s all-channel silence) is not triggered while L1 (611) RFS times out (> 300s)!
     // ------------------------------------------------------------------------
-    for (int step = 0; step < 7; ++step) {
+    for (int step = 0; step < 21; ++step) {
         t_ns += 15000000000ULL; // +15s
         coord.processPacket(makeRawPacket(ref_ch, 115, StreamRole::Realtime, FeedLine::LineA,
                                           buildHeartbeatPayload(52, t_ns)), t_ns);
@@ -157,9 +157,219 @@ void testThreeRfsBoundaryCasesAndMidRoundLossAndCutover() {
     LME_ASSERT(biz.tradeDedup().uniqueTradeCount() == 1); // Ignored while IDLE_SYNCED!
 }
 
+// Regression test for IOR_RefData (200/700) ~150s RFS round livelock and anchor-clock reset:
+// 1. Spends 180s in SeekingBoundary (discarding mid-round packets), then anchors a round at t0+180s
+//    across all four anchor paths: 203 anchor (IOR_RefData 700), Heartbeat anchor (Growth_RefData 635),
+//    Refresh-stream Sequence Reset 100 anchor (L1 611), and restart_from_203 gap-abort re-anchor (L2 612).
+// 2. Feeds snapshot messages at anchor+60s and the closing 203 at anchor+150s (total t0+330s > 300s,
+//    round duration 150s > 100s and < 300s), advancing time in 15s steps with 115 heartbeat keepalives.
+// 3. Verifies every round completes cleanly (Normal, snapshot instruments visible, rfs_succeeded == 1)
+//    with ZERO RFS timeouts (rfs_timeout == 0).
+void testLongRefreshRoundAndAnchorResetNoLivelock() {
+    auto cfg = makeStandardTestConfig(29600);
+    // Append IOR_RefData (logical channel index 6) with Realtime 200 & Refresh 700
+    cfg.logical_channels.push_back(
+        {"IOR_RefData", ChannelCategory::RefData, BookLevel::None, "C1,C2,C3,G1,G2,G3", ""});
+    uint16_t p = 29700;
+    for (FeedLine ln : {FeedLine::LineA, FeedLine::LineB}) {
+        EndpointConfig ep_rt{};
+        ep_rt.channel_name = "IOR_RefData";
+        ep_rt.ch_id = 200;
+        ep_rt.multicast_ip = "127.0.0.1";
+        ep_rt.port = p++;
+        ep_rt.stream_role = StreamRole::Realtime;
+        ep_rt.line = ln;
+        ep_rt.enabled = true;
+        cfg.endpoints.push_back(ep_rt);
+
+        EndpointConfig ep_rf{};
+        ep_rf.channel_name = "IOR_RefData";
+        ep_rf.ch_id = 700;
+        ep_rf.multicast_ip = "127.0.0.1";
+        ep_rf.port = p++;
+        ep_rf.stream_role = StreamRole::Refresh;
+        ep_rf.line = ln;
+        ep_rf.enabled = true;
+        cfg.endpoints.push_back(ep_rf);
+    }
+    resolveAndValidateConfig(cfg);
+
+    MetricsRegistry metrics;
+    AsyncLogger logger;
+    BusinessEngine biz(cfg, metrics, &logger);
+    RecoveryCoordinator coord(cfg, biz, metrics, &logger);
+
+    const LogicalChannelIndex ref_ch = 0; // Core_Futures_RefData (115/615)
+    const LogicalChannelIndex g_ch   = 1; // Growth_Futures_RefData (135/635)
+    const LogicalChannelIndex l1_ch  = 2; // Core_FuturesL1_TopBook (111/611)
+    const LogicalChannelIndex l2_ch  = 3; // Core_FuturesL2_AggBook (112/612)
+    const LogicalChannelIndex tr_ch  = 4; // Core_Futures_TradeReplay (614)
+    const LogicalChannelIndex ior_ch = 6; // IOR_RefData (200/700)
+    uint64_t t_ns = 1000000000ULL;
+
+    auto advanceIn15sSteps = [&](int steps) {
+        for (int s = 0; s < steps; ++s) {
+            t_ns += 15000000000ULL; // +15s
+            coord.processPacket(makeRawPacket(ref_ch, 115, StreamRole::Realtime, FeedLine::LineA,
+                                              buildHeartbeatPayload(1, t_ns)), t_ns);
+            coord.onTimerTick(t_ns);
+        }
+    };
+
+    // Bring Core_Futures_RefData (115/615) and TradeReplay (614) to Normal at t0 so dependent L1/L2
+    // enter Refreshing and 115 can provide 15s keepalive heartbeats throughout the test.
+    coord.processPacket(makeRawPacket(ref_ch, 615, StreamRole::Refresh, FeedLine::LineA,
+                                      buildHeartbeatPayload(0, t_ns)), t_ns);
+    coord.processPacket(makeRawPacket(ref_ch, 615, StreamRole::Refresh, FeedLine::LineA,
+                        buildXdpPacketPayload(1, t_ns, {
+                            buildOutrightDefMsg(8101, "CADF"),
+                            buildRefreshCompleteMsg(0)
+                        })), t_ns);
+    coord.processPacket(makeRawPacket(tr_ch, 614, StreamRole::Refresh, FeedLine::LineA,
+                                      buildHeartbeatPayload(0, t_ns)), t_ns);
+    coord.processPacket(makeRawPacket(tr_ch, 614, StreamRole::Refresh, FeedLine::LineA,
+                        buildXdpPacketPayload(1, t_ns, {buildRefreshCompleteMsg(0)})), t_ns);
+
+    // Seed L2 (612) Round 1 in Collecting at t0 so we can exercise restart_from_203 re-anchor later.
+    coord.processPacket(makeRawPacket(l2_ch, 612, StreamRole::Refresh, FeedLine::LineA,
+                                      buildHeartbeatPayload(1, t_ns)), t_ns);
+
+    // ------------------------------------------------------------------------
+    // Phase 1: IOR_RefData (700) 150s round (> 100s old timeout, < 300s new timeout):
+    // Anchor at t0 via 203, snapshot messages at t0+60s, closing 203 at t0+150s.
+    // On old code: timeout fires at t0+105s, aborts round, closing 203 at t0+150s leaves channel Refreshing!
+    // ------------------------------------------------------------------------
+    coord.processPacket(makeRawPacket(ior_ch, 700, StreamRole::Refresh, FeedLine::LineA,
+                        buildXdpPacketPayload(50, t_ns, {
+                            buildInstrumentDefMsg(33300, "PB MidRound", "PBDF")
+                        })), t_ns);
+    coord.processPacket(makeRawPacket(ior_ch, 700, StreamRole::Refresh, FeedLine::LineA,
+                        buildXdpPacketPayload(51, t_ns, {buildRefreshCompleteMsg(0)})), t_ns);
+
+    advanceIn15sSteps(4); // t0 + 60s
+    coord.processPacket(makeRawPacket(ior_ch, 700, StreamRole::Refresh, FeedLine::LineA,
+                        buildXdpPacketPayload(52, t_ns, {
+                            buildInstrumentDefMsg(33301, "PB 3M", "PBDF"),
+                            buildTradableInstrumentDefMsg(97301, 33301, "IO"),
+                            buildOrderStatsIntradayStubMsg(28)
+                        })), t_ns);
+
+    advanceIn15sSteps(6); // t0 + 150s
+    coord.processPacket(makeRawPacket(ior_ch, 700, StreamRole::Refresh, FeedLine::LineA,
+                        buildXdpPacketPayload(55, t_ns, {buildRefreshCompleteMsg(0)})), t_ns);
+
+    LME_ASSERT(coord.channel(ior_ch).state() == ChannelRuntimeState::Normal);
+    LME_ASSERT(coord.channel(ior_ch).isRefDataReady());
+    LME_ASSERT(biz.refData().findInstrumentDef(33300) == nullptr);
+    LME_ASSERT(biz.refData().findInstrumentDef(33301) != nullptr);
+    LME_ASSERT(biz.refData().findNonElectronicTradableInstrument(97301) != nullptr);
+    LME_ASSERT(metrics.channels[ior_ch].rfs_succeeded.load() == 1);
+    LME_ASSERT(metrics.channels[ior_ch].rfs_timeout.load() == 0);
+
+    // ------------------------------------------------------------------------
+    // Phase 2: Prove anchor-clock reset across all 4 anchor sites when boundary search + round > 300s!
+    // Trigger resync on IOR_RefData at t1=t0+150s; g_ch, l1_ch, l2_ch have been syncing since t0.
+    // Advance +30s (so g_ch/l1_ch/l2_ch are at t0+180s), plus +150s more for IOR_RefData if needed —
+    // even simpler: advance +30s to t0+180s for g_ch/l1_ch/l2_ch, and for IOR_RefData advance 180s
+    // before anchoring so ALL 4 channels spend >=180s before anchor + 150s in round (>=330s > 300s)!
+    // ------------------------------------------------------------------------
+    coord.requestChannelResync(ior_ch);
+    coord.onTimerTick(t_ns); // ior_ch starts SeekingBoundary at t1 = t0 + 150s
+    LME_ASSERT(coord.channel(ior_ch).state() == ChannelRuntimeState::Refreshing);
+
+    // Advance +30s (t0 + 180s): g_ch, l1_ch, l2_ch have now spent 180s since startSync(t0) (< 300s).
+    advanceIn15sSteps(2);
+
+    // Anchor Site 2 (Heartbeat anchor): Growth_Futures_RefData (635) anchors at t0+180s
+    coord.processPacket(makeRawPacket(g_ch, 635, StreamRole::Refresh, FeedLine::LineA,
+                                      buildHeartbeatPayload(10, t_ns)), t_ns);
+
+    // Anchor Site 3 (Refresh Sequence Reset 100 anchor): L1 (611) anchors via 100(NewSeqNo=5) at t0+180s
+    coord.processPacket(makeRawPacket(l1_ch, 611, StreamRole::Refresh, FeedLine::LineA,
+                        buildXdpPacketPayload(1, t_ns, {buildSequenceResetMsg(5)})), t_ns);
+
+    // Anchor Site 4 (abortCurrentRound restart_from_203=true): L2 (612) drops seq=2, sees seq=3 & 4(203)
+    coord.processPacket(makeRawPacket(l2_ch, 612, StreamRole::Refresh, FeedLine::LineA,
+                        buildXdpPacketPayload(3, t_ns, {
+                            buildAggregateOrderBookMsg(8101, {{10, 9100 * kPriceScale, 1, 10, 0, 0, 'B', 1, 0}}),
+                            buildRefreshCompleteMsg(0)
+                        })), t_ns);
+    t_ns += 20000000ULL; // +20ms (> 10ms rfs_reorder_wait_ms) -> aborts Round 1, anchors Round 2 at seq=5
+    coord.onTimerTick(t_ns);
+    LME_ASSERT(metrics.channels[l2_ch].rfs_aborted_gap.load() == 1);
+
+    // Advance +60s into g_ch/l1_ch/l2_ch rounds (t0+240s; ior_ch at t1+90s) and feed snapshot data
+    advanceIn15sSteps(4);
+    coord.processPacket(makeRawPacket(g_ch, 635, StreamRole::Refresh, FeedLine::LineA,
+                        buildXdpPacketPayload(11, t_ns, {
+                            buildOutrightDefMsg(2201, "FECF", "FE")
+                        })), t_ns);
+    coord.processPacket(makeRawPacket(l1_ch, 611, StreamRole::Refresh, FeedLine::LineA,
+                        buildXdpPacketPayload(5, t_ns, {
+                            buildTopOfBookMsg(8101, 9500 * kPriceScale, 10, 1, 10, 0, 0,
+                                              9505 * kPriceScale, 10, 1, 10, 0, 0, t_ns)
+                        })), t_ns);
+    coord.processPacket(makeRawPacket(l2_ch, 612, StreamRole::Refresh, FeedLine::LineA,
+                        buildXdpPacketPayload(5, t_ns, {
+                            buildAggregateOrderBookMsg(8101, {{25, 9500 * kPriceScale, 1, 25, 0, 0, 'B', 1, 0}})
+                        })), t_ns);
+
+    // Advance +90s to g_ch/l1_ch/l2_ch anchor+150s (t0+330s > 300s!; ior_ch now at t1+180s in SeekingBoundary)
+    advanceIn15sSteps(6);
+    LME_ASSERT(metrics.channels[g_ch].rfs_timeout.load() == 0);
+    LME_ASSERT(metrics.channels[l1_ch].rfs_timeout.load() == 0);
+    LME_ASSERT(metrics.channels[l2_ch].rfs_timeout.load() == 0);
+    LME_ASSERT(metrics.channels[ior_ch].rfs_timeout.load() == 0);
+
+    // Close g_ch, l1_ch, l2_ch rounds at anchor+150s (t0+330s), AND anchor ior_ch via 203 at t1+180s!
+    coord.processPacket(makeRawPacket(g_ch, 635, StreamRole::Refresh, FeedLine::LineA,
+                        buildXdpPacketPayload(12, t_ns, {buildRefreshCompleteMsg(0)})), t_ns);
+    coord.processPacket(makeRawPacket(l1_ch, 611, StreamRole::Refresh, FeedLine::LineA,
+                        buildXdpPacketPayload(6, t_ns, {buildRefreshCompleteMsg(0)})), t_ns);
+    coord.processPacket(makeRawPacket(l2_ch, 612, StreamRole::Refresh, FeedLine::LineA,
+                        buildXdpPacketPayload(6, t_ns, {buildRefreshCompleteMsg(0)})), t_ns);
+
+    // Anchor Site 1 (203 anchor after 180s SeekingBoundary): ior_ch anchors at t1+180s, runs 150s round to t1+330s
+    coord.processPacket(makeRawPacket(ior_ch, 700, StreamRole::Refresh, FeedLine::LineA,
+                        buildXdpPacketPayload(100, t_ns, {buildRefreshCompleteMsg(0)})), t_ns);
+    advanceIn15sSteps(4); // t1 + 240s (anchor + 60s)
+    coord.processPacket(makeRawPacket(ior_ch, 700, StreamRole::Refresh, FeedLine::LineA,
+                        buildXdpPacketPayload(101, t_ns, {
+                            buildInstrumentDefMsg(33302, "PB 6M", "PBDF"),
+                            buildTradableInstrumentDefMsg(97302, 33302, "IO")
+                        })), t_ns);
+    advanceIn15sSteps(6); // t1 + 330s (anchor + 150s; 330s > 300s since resync start!)
+    LME_ASSERT(metrics.channels[ior_ch].rfs_timeout.load() == 0);
+    coord.processPacket(makeRawPacket(ior_ch, 700, StreamRole::Refresh, FeedLine::LineA,
+                        buildXdpPacketPayload(103, t_ns, {buildRefreshCompleteMsg(0)})), t_ns);
+
+    // Every channel must reach Normal with its snapshot visible and rfs_timeout == 0
+    LME_ASSERT(coord.channel(ior_ch).state() == ChannelRuntimeState::Normal);
+    LME_ASSERT(metrics.channels[ior_ch].rfs_succeeded.load() == 2);
+    LME_ASSERT(metrics.channels[ior_ch].rfs_timeout.load() == 0);
+    LME_ASSERT(biz.refData().findInstrumentDef(33302) != nullptr);
+    LME_ASSERT(biz.refData().findNonElectronicTradableInstrument(97302) != nullptr);
+
+    LME_ASSERT(coord.channel(g_ch).state() == ChannelRuntimeState::Normal);
+    LME_ASSERT(metrics.channels[g_ch].rfs_succeeded.load() == 1);
+    LME_ASSERT(metrics.channels[g_ch].rfs_timeout.load() == 0);
+    LME_ASSERT(biz.refData().findInstrument(2201) != nullptr);
+
+    LME_ASSERT(coord.channel(l1_ch).state() == ChannelRuntimeState::Normal);
+    LME_ASSERT(metrics.channels[l1_ch].rfs_succeeded.load() == 1);
+    LME_ASSERT(metrics.channels[l1_ch].rfs_timeout.load() == 0);
+    LME_ASSERT(biz.findL1Quote(8101) != nullptr);
+
+    LME_ASSERT(coord.channel(l2_ch).state() == ChannelRuntimeState::Normal);
+    LME_ASSERT(metrics.channels[l2_ch].rfs_succeeded.load() == 1);
+    LME_ASSERT(metrics.channels[l2_ch].rfs_timeout.load() == 0);
+    LME_ASSERT(biz.findL2Book(8101) != nullptr);
+}
+
 } // namespace
 
 int main() {
     testThreeRfsBoundaryCasesAndMidRoundLossAndCutover();
+    testLongRefreshRoundAndAnchorResetNoLivelock();
     return 0;
 }
