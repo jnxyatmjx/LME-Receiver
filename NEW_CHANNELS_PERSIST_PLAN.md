@@ -384,17 +384,18 @@
 
 | 方案 | 做法 | 优缺点与弃用/采用理由 |
 |---|---|---|
-| **A. 并集宽表 + 分片批量记录展开（采用）** | 固定表头，首部放 `ch_id,channel_name,<ts>,msg_type`；单实体多腿（`326`、`328`）和单包区间数组（`421`、`422`、`423`）沿用现有 `;`/`:` 紧凑列；**跨包分片的独立记录集合（`402` 远期曲线点、`404` 波动率点、`426` 仓库库存明细，及 `405` 拍卖货币价）每条子记录输出一行 CSV**。 | **1.** 严格符合标准 RFC-4180 / pandas / ClickHouse / DuckDB 固定列数读取，零动态 schema 解析成本。<br>**2.** 彻底消除两大致命隐患：① 若将 `402`（数千个 carry 点）或 `426 Detailed`（数千条港口等级库存）拼成单行字符串，长度达 12–60 KB，必超 `PersistedRecord::line[4080]` 发生截断；② 若不重组直接按 XDP 分片落盘并用消息头做主键去重，同一曲线的第 2 片会覆盖第 1 片的去重槽位，导致每 45 秒 RFS 重放时所有分片无限震荡重写。<br>**3.** 各频道内业务高度同源，列数控制在 **9–39 列**（远小于现有 `AggBook.csv` 的 187 列），零语义重载。 |
+| **A. 并集宽表 + 分片批量记录展开（采用）** | 固定表头，首部放 `ch_id,channel_name,<ts>,msg_type,msg_source`；单实体多腿（`326`、`328`）和单包区间数组（`421`、`422`、`423`）沿用现有 `;`/`:` 紧凑列；**跨包分片的独立记录集合（`402` 远期曲线点、`404` 波动率点、`426` 仓库库存明细，及 `405` 拍卖货币价）每条子记录输出一行 CSV**。 | **1.** 严格符合标准 RFC-4180 / pandas / ClickHouse / DuckDB 固定列数读取，零动态 schema 解析成本。<br>**2.** 彻底消除两大致命隐患：① 若将 `402`（数千个 carry 点）或 `426 Detailed`（数千条港口等级库存）拼成单行字符串，长度达 12–60 KB，必超 `PersistedRecord::line[4080]` 发生截断；② 若不重组直接按 XDP 分片落盘并用消息头做主键去重，同一曲线的第 2 片会覆盖第 1 片的去重槽位，导致每 45 秒 RFS 重放时所有分片无限震荡重写。<br>**3.** 各频道内业务高度同源，列数控制在 **10–40 列**（远小于现有 `AggBook.csv` 的 187 列），零语义重载。 |
 | B. `msg_type` + JSON / `k=v` 变长载荷列 | 仅 5 列公共头 + 1 列 JSON 或变长逗号列 | 违背现有 12 个流“纯位置列、零引号、零空格、原生定点整数直读”约定，下游需二次反序列化。 |
 | C. 位置复用（列重命名如 `col1..colN`） | 不同 `msg_type` 强行复用同一物理列存放不同类型/量纲字段 | 列名失去自描述性与 `*_1e6` 定点精度标记，极易引发下游误读。 |
 
 ### 2.2 编码与命名规范（100% 对齐现有 `FileMarketDataSink`）
 
-- **时间列与伦敦交易日切目录**：
-  - 全部消息均携带 `TimeOfEvent` 的频道（`113`、`116`、`205`）：前 4 列统一为 `ch_id,channel_name,time_of_event,msg_type`，以 `time_of_event` 推算 `Europe/London` 交易日目录 `<base_dir>/<YYYYMMDD>/`。
+- **时间列、`msg_source` 列与伦敦交易日切目录**：
+  - 6 个新 CSV 文件统一在 `msg_type` 后紧跟 `msg_source` 列（`0` = `Realtime`，`1` = `Refresh`），状态去重比较业务载荷时剥离含 `msg_source` 在内的前导元数据列。
+  - 全部消息均携带 `TimeOfEvent` 的频道（`113`、`116`、`205`）：前 5 列统一为 `ch_id,channel_name,time_of_event,msg_type,msg_source`，以 `time_of_event` 推算 `Europe/London` 交易日目录 `<base_dir>/<YYYYMMDD>/`。
   - 含无 `TimeOfEvent` 消息的频道：
-    - `207`（`401/402/404/405` 有 `TimeOfEvent`，`403` 无）：前 5 列为 `ch_id,channel_name,pkt_send_time,time_of_event,msg_type`；切目录优先取 `time_of_event`（`403` 回退取 `pkt_send_time`），去重剥离前 4 列（`ch_id..time_of_event`）。
-    - `208`（`420–424` 均无 `TimeOfEvent`）与 `209`（`426` 无 `TimeOfEvent`）：前 4 列为 `ch_id,channel_name,pkt_send_time,msg_type`（与现有 `300–305` 码表流完全一致）。
+    - `207`（`401/402/404/405` 有 `TimeOfEvent`，`403` 无）：前 6 列为 `ch_id,channel_name,pkt_send_time,time_of_event,msg_type,msg_source`；切目录优先取 `time_of_event`（`403` 回退取 `pkt_send_time`），去重剥离前 6 列（`ch_id..msg_source`，主键带 `msg_type` 前缀）。
+    - `208`（`420–424` 均无 `TimeOfEvent`）与 `209`（`426` 无 `TimeOfEvent`）：前 5 列为 `ch_id,channel_name,pkt_send_time,msg_type,msg_source`。
 - **定点与空值编码**：所有 `1e6` 字段输出十进制 `int64`（`405.Price` 为 `uint64`）原值并带 `_1e6` 后缀；所有补码 `Null` 哨兵与全空格字符串输出为空 `""`；字符串首尾空格修剪，若内部可能含空格（如 `401.PriceType` / `PriceStatus`、`426.ReportLevel`，虽规范枚举为单词，统一用 `putStrSpacesToUnderscore` 防御）将内部空格转 `_` 保证整行零空格。
 - **共享 MsgType 落盘去向（Decision 5）**：
   - `113/613` 的 `320` -> 现有 `IndicativeOpen.csv`；`312`（及 `311`，见 §4.3 与 §8 Q2）-> 现有 `InstrumentState.csv`（列首 `ch_id=113,channel_name=Core_FuturesL3_OrderbyOrder`）。
@@ -402,41 +403,41 @@
 
 ### 2.3 6 个新 CSV 文件的精确表头（Exact Headers）
 
-1. **`FuturesL3OrderByOrder.csv`**（频道 `Core_FuturesL3_OrderbyOrder 113/613`，承载 `323/324/325/326/327`，**19 列**）：
+1. **`FuturesL3OrderByOrder.csv`**（频道 `Core_FuturesL3_OrderbyOrder 113/613`，承载 `323/324/325/326/327`，**20 列**）：
    ```text
-   ch_id,channel_name,time_of_event,msg_type,trading_venue,tradable_instrument_id,t1,t2,t3,order_id,buy_sell,price_1e6,volume,order_book_position,match_id,trade_cancel_flag,sub_type_of_trade,strategy_leg_count,legs
+   ch_id,channel_name,time_of_event,msg_type,msg_source,trading_venue,tradable_instrument_id,t1,t2,t3,order_id,buy_sell,price_1e6,volume,order_book_position,match_id,trade_cancel_flag,sub_type_of_trade,strategy_leg_count,legs
    ```
    - 字段映射：`buy_sell` 在 `323/324/325` 填 `BuySell`、在 `326` 填 `TradeBuySell`、`327` 为空；`legs` 仅 `326` 有策略腿时填充，格式为 `;` 分隔的 `leg_tradable_instrument_id:leg_buy_sell:leg_price_1e6:leg_volume:leg_match_id`。
 
-2. **`FuturesIntradayStats.csv`**（频道 `Core_Futures_IntradayStats 116/616`，承载 `352`，**9 列**）：
+2. **`FuturesIntradayStats.csv`**（频道 `Core_Futures_IntradayStats 116/616`，承载 `352`，**10 列**）：
    ```text
-   ch_id,channel_name,time_of_event,msg_type,trading_venue,tradable_instrument_id,open_price_1e6,trade_high_1e6,trade_low_1e6
+   ch_id,channel_name,time_of_event,msg_type,msg_source,trading_venue,tradable_instrument_id,open_price_1e6,trade_high_1e6,trade_low_1e6
    ```
 
-3. **`IorStatusOrdersTrade.csv`**（频道 `Core_IOR_StatusOrdersTrade 205/705`，承载 `310/328/340`，**17 列**）：
+3. **`IorStatusOrdersTrade.csv`**（频道 `Core_IOR_StatusOrdersTrade 205/705`，承载 `310/328/340`，**18 列**）：
    ```text
-   ch_id,channel_name,time_of_event,msg_type,trading_venue,product_code,ring_session,tradable_instrument_id,trading_state,cancellation_reason,buy_sell,price_1e6,volume,indicative_price_type,indicative_trade_price_1e6,strategy_leg_count,legs
+   ch_id,channel_name,time_of_event,msg_type,msg_source,trading_venue,product_code,ring_session,tradable_instrument_id,trading_state,cancellation_reason,buy_sell,price_1e6,volume,indicative_price_type,indicative_trade_price_1e6,strategy_leg_count,legs
    ```
    - 字段映射：`328` 多片分片先按频道经 `FragmentReassembler` 重组完整后再写一行，`legs` 格式为 `;` 分隔的 `leg_buy_sell:leg_price_1e6:leg_volume`。
 
-4. **`PrmRefPrices.csv`**（频道 `Core_PRM_RefPrices 207/707`，承载 `401/402/403/404/405`，**39 列**）：
+4. **`PrmRefPrices.csv`**（频道 `Core_PRM_RefPrices 207/707`，承载 `401/402/403/404/405`，**40 列**）：
    ```text
-   ch_id,channel_name,pkt_send_time,time_of_event,msg_type,business_date,category,price_type,price_status,fx_type,instrument_id,product_code,contract_code,expiry_date,maturity_date,currency_code,base_currency_code,target_currency_code,bid_1e6,price_1e6,ask_1e6,conversion_rate_1e6,prompt_date_1,prompt_date_label_1,prompt_date_2,prompt_date_label_2,surface_domain,delta_1e6,strike_price_1e6,atm,call_volatility_1e6,put_volatility_1e6,call_premium_1e6,put_premium_1e6,commodity,session,bid_volume,ask_volume,auction_price_type
+   ch_id,channel_name,pkt_send_time,time_of_event,msg_type,msg_source,business_date,category,price_type,price_status,fx_type,instrument_id,product_code,contract_code,expiry_date,maturity_date,currency_code,base_currency_code,target_currency_code,bid_1e6,price_1e6,ask_1e6,conversion_rate_1e6,prompt_date_1,prompt_date_label_1,prompt_date_2,prompt_date_label_2,surface_domain,delta_1e6,strike_price_1e6,atm,call_volatility_1e6,put_volatility_1e6,call_premium_1e6,put_premium_1e6,commodity,session,bid_volume,ask_volume,auction_price_type
    ```
    - 行展开规则：`401`、`403` 每消息 1 行；`402` 每条远期曲线点 1 行；`404` 每个波动率曲面点 1 行；`405` 每条 `(AuctionPriceType, CurrencyCode)` 价格记录 1 行（填入 `auction_price_type`、`currency_code`、`price_1e6`）。
 
-5. **`PrmDailySummaryPositions.csv`**（频道 `Core_PRM_DailySummaryPositions 208/708`，承载 `420/421/422/423/424`，**24 列**）：
+5. **`PrmDailySummaryPositions.csv`**（频道 `Core_PRM_DailySummaryPositions 208/708`，承载 `420/421/422/423/424`，**25 列**）：
    ```text
-   ch_id,channel_name,pkt_send_time,msg_type,business_date,trade_date,oi_type,warrant_band_type,calculation_type,instrument_id,product_code,contract_code,contract_type,currency_code,volume,unreported_warrants_1e6,date_band_count,date_bands,long_position_band_count,long_bands,short_position_band_count,short_bands,warrant_band_count,warrant_bands
+   ch_id,channel_name,pkt_send_time,msg_type,msg_source,business_date,trade_date,oi_type,warrant_band_type,calculation_type,instrument_id,product_code,contract_code,contract_type,currency_code,volume,unreported_warrants_1e6,date_band_count,date_bands,long_position_band_count,long_bands,short_position_band_count,short_bands,warrant_band_count,warrant_bands
    ```
    - 重复组编码（均无逗号无空格，单消息 `<= 1484B` 格式化后最长 ~1.7 KB << `4080B`）：
      - `421 date_bands`：`from_date:to_date:volume` 以 `;` 分隔。
      - `422 long_bands` / `short_bands`：外层 band 以 `;` 分隔，格式 `lower_1e6:upper_1e6:prompt_count:label1~expiry1~participants1|label2~expiry2~participants2`（`prompt_count == 0` 时末段为空）。
      - `423 warrant_bands`：`lower_1e6:upper_1e6:participant_count` 以 `;` 分隔。
 
-6. **`PrmDailySummaryWarrants.csv`**（频道 `Core_PRM_DailySummaryWarrants 209/709`，承载 `426`，**11 列**）：
+6. **`PrmDailySummaryWarrants.csv`**（频道 `Core_PRM_DailySummaryWarrants 209/709`，承载 `426`，**12 列**）：
    ```text
-   ch_id,channel_name,pkt_send_time,msg_type,report_date,report_level,product_code,location,grade_code,stock_status,stock_quantity
+   ch_id,channel_name,pkt_send_time,msg_type,msg_source,report_date,report_level,product_code,location,grade_code,stock_status,stock_quantity
    ```
    - 行展开规则：`426` 消息内每条 17B 库存记录输出 1 行扁平 CSV。
 

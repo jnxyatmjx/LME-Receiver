@@ -96,17 +96,32 @@ void testShippedProductionAndTestBYamlConfigs() {
     LME_ASSERT(prod_router.routeCount() == 48);
     LME_ASSERT(testb_router.routeCount() == 48);
 
-    // Verify B-3 RFS snapshot arena & Layer 2 -> Layer 3 SPSC capacity expansion while leaving other queues untouched
+    // Verify RFS snapshot message limit, Layer 2 -> Layer 3 SPSC capacity, and persistence queue capacity
+    // are all expanded to 524288 while leaving rx_to_arb queue capacity untouched at 65536
     LME_ASSERT(RfsSynchronizer::kDefaultSnapshotArenaBytes == 32u * 1024u * 1024u);
-    LME_ASSERT(RfsSynchronizer::kDefaultMaxSnapshotMsgs == 262144u);
-    LME_ASSERT(kDefaultArbToBizQueueCapacity == 262144u);
+    LME_ASSERT(RfsSynchronizer::kDefaultMaxSnapshotMsgs == 524288u);
+    LME_ASSERT(kDefaultArbToBizQueueCapacity == 524288u);
     LME_ASSERT(kDefaultLayerQueueCapacity == 65536u);
-    LME_ASSERT(prod.persistence.queue_capacity == 65536u);
+    LME_ASSERT(PersistenceConfig{}.queue_capacity == 524288u);
+    LME_ASSERT(prod.persistence.queue_capacity == 524288u);
+    LME_ASSERT(testb.persistence.queue_capacity == 524288u);
+    LME_ASSERT(prod.persistence.futures_l3_order_by_order);
+    LME_ASSERT(prod.persistence.futures_intraday_stats);
+    LME_ASSERT(prod.persistence.ior_status_orders_trade);
+    LME_ASSERT(prod.persistence.prm_ref_prices);
+    LME_ASSERT(prod.persistence.prm_daily_summary_positions);
+    LME_ASSERT(prod.persistence.prm_daily_summary_warrants);
+    LME_ASSERT(testb.persistence.futures_l3_order_by_order);
+    LME_ASSERT(testb.persistence.futures_intraday_stats);
+    LME_ASSERT(testb.persistence.ior_status_orders_trade);
+    LME_ASSERT(testb.persistence.prm_ref_prices);
+    LME_ASSERT(testb.persistence.prm_daily_summary_positions);
+    LME_ASSERT(testb.persistence.prm_daily_summary_warrants);
 
     ReceiverConfig loop_cfg = test::makeStandardTestConfig(29400);
     LmeReceiver default_receiver(loop_cfg);
     LME_ASSERT(default_receiver.rxToArbQueueCapacity() == 65536u);
-    LME_ASSERT(default_receiver.arbToBizQueueCapacity() == 262144u);
+    LME_ASSERT(default_receiver.arbToBizQueueCapacity() == 524288u);
 }
 
 void testEnabledFlagAndValidationErrors() {

@@ -10,28 +10,42 @@
 
 namespace lme::md {
 
-// Electronic & Common Business MsgType constants (Interface Spec 3.3 / 3.7 / 4.x)
-inline constexpr uint16_t kMsgTypeContractDef            = 300;
-inline constexpr uint16_t kMsgTypeOutrightDef            = 301;
-inline constexpr uint16_t kMsgTypeStrategyDef            = 302;
-inline constexpr uint16_t kMsgTypeInstrumentDef          = 303;
-inline constexpr uint16_t kMsgTypeTradableInstrumentDef  = 304;
-inline constexpr uint16_t kMsgTypePriceLimits            = 305;
-inline constexpr uint16_t kMsgTypeMarketStateContract    = 311;
-inline constexpr uint16_t kMsgTypeMarketStateInstrument  = 312;
-inline constexpr uint16_t kMsgTypeIndicativeOpeningPrice = 320;
-inline constexpr uint16_t kMsgTypeTopOfBook              = 321;
-inline constexpr uint16_t kMsgTypeAggregateOrderBook     = 322;
-inline constexpr uint16_t kMsgTypeOrderAdd               = 323;
-inline constexpr uint16_t kMsgTypeOrderAmend             = 324;
-inline constexpr uint16_t kMsgTypeOrderCancel            = 325;
-inline constexpr uint16_t kMsgTypeOrderExecuted          = 326;
-inline constexpr uint16_t kMsgTypeOrderBookClear         = 327;
-inline constexpr uint16_t kMsgTypeQuoteRequest           = 329;
-inline constexpr uint16_t kMsgTypeMarketDataTrade        = 341;
-inline constexpr uint16_t kMsgTypeOrderStatsIntraday     = 350;
-inline constexpr uint16_t kMsgTypeTradeStatsEod          = 351;
-inline constexpr uint16_t kMsgTypeTradeStatsIntraday     = 352;
+// Electronic, IOR, and PRM Business MsgType constants (Interface Spec 3.3 / 3.7 / 4.x / 5.x)
+inline constexpr uint16_t kMsgTypeContractDef                = 300;
+inline constexpr uint16_t kMsgTypeOutrightDef                = 301;
+inline constexpr uint16_t kMsgTypeStrategyDef                = 302;
+inline constexpr uint16_t kMsgTypeInstrumentDef              = 303;
+inline constexpr uint16_t kMsgTypeTradableInstrumentDef      = 304;
+inline constexpr uint16_t kMsgTypePriceLimits                = 305;
+inline constexpr uint16_t kMsgTypeMarketStateProduct         = 310;
+inline constexpr uint16_t kMsgTypeMarketStateContract        = 311;
+inline constexpr uint16_t kMsgTypeMarketStateInstrument      = 312;
+inline constexpr uint16_t kMsgTypeIndicativeOpeningPrice     = 320;
+inline constexpr uint16_t kMsgTypeTopOfBook                  = 321;
+inline constexpr uint16_t kMsgTypeAggregateOrderBook         = 322;
+inline constexpr uint16_t kMsgTypeOrderAdd                   = 323;
+inline constexpr uint16_t kMsgTypeOrderAmend                 = 324;
+inline constexpr uint16_t kMsgTypeOrderCancel                = 325;
+inline constexpr uint16_t kMsgTypeOrderExecuted              = 326;
+inline constexpr uint16_t kMsgTypeOrderBookClear             = 327;
+inline constexpr uint16_t kMsgTypeMarketDataOrder            = 328;
+inline constexpr uint16_t kMsgTypeQuoteRequest               = 329;
+inline constexpr uint16_t kMsgTypeIndicativeTradePrice       = 340;
+inline constexpr uint16_t kMsgTypeMarketDataTrade            = 341;
+inline constexpr uint16_t kMsgTypeOrderStatsIntraday         = 350;
+inline constexpr uint16_t kMsgTypeTradeStatsEod              = 351;
+inline constexpr uint16_t kMsgTypeTradeStatsIntraday         = 352;
+inline constexpr uint16_t kMsgTypeReferencePrice             = 401;
+inline constexpr uint16_t kMsgTypeReferenceForwardCurvePrice = 402;
+inline constexpr uint16_t kMsgTypeReferenceFxRate            = 403;
+inline constexpr uint16_t kMsgTypeReferenceVolatilityPrice   = 404;
+inline constexpr uint16_t kMsgTypeReferenceAuctionPrice      = 405;
+inline constexpr uint16_t kMsgTypeOpenInterest               = 420;
+inline constexpr uint16_t kMsgTypeOpenInterestBand           = 421;
+inline constexpr uint16_t kMsgTypePositionBand               = 422;
+inline constexpr uint16_t kMsgTypeWarrantBand                = 423;
+inline constexpr uint16_t kMsgTypeTradingVolume              = 424;
+inline constexpr uint16_t kMsgTypeWarehouseStockMovement     = 426;
 
 // Two's-complement Null sentinel bit-patterns per integer type (Interface Spec 3.1.1 / DESIGN 7.1).
 // CRITICAL: 0 and negative prices are valid values (e.g. Carry spreads, TaS/TaR differentials) and
@@ -391,6 +405,348 @@ struct TradeStatsEodMsg {
     int64_t  closing_price = kNullInt64;
 };
 
+// 4.3.3 Order Add (323) & 4.3.4 Order Amend (324) — Fixed 72 bytes (identical byte layout)
+struct OrderAddAmendMsg {
+    static constexpr uint16_t kFixedSize = 72;
+    char     trading_venue[3]{};
+    uint64_t time_of_event = 0;
+    uint64_t t1 = kNullUint64;
+    uint64_t t2 = kNullUint64;
+    uint64_t t3 = kNullUint64;
+    uint64_t tradable_instrument_id = 0;
+    uint64_t order_id = 0;
+    char     buy_sell = ' ';
+    uint32_t volume = 0;
+    int64_t  price = kNullInt64;
+    uint32_t order_book_position = kNullUint32;
+};
+
+// 4.3.5 Order Cancel (325) — Fixed 56 bytes
+struct OrderCancelMsg {
+    static constexpr uint16_t kFixedSize = 56;
+    char     trading_venue[3]{};
+    uint64_t time_of_event = 0;
+    uint64_t t1 = kNullUint64;
+    uint64_t t2 = kNullUint64;
+    uint64_t t3 = kNullUint64;
+    uint64_t tradable_instrument_id = 0;
+    uint64_t order_id = 0;
+    char     buy_sell = ' ';
+};
+
+// 4.3.6 Order Executed (326) — 57 + 29 * StrategyLegCount bytes
+struct OrderExecutedLeg {
+    static constexpr size_t kByteSize = 29;
+    uint64_t leg_tradable_instrument_id = 0;
+    char     leg_buy_sell = ' ';
+    int64_t  leg_price = kNullInt64;
+    uint32_t leg_volume = 0;
+    uint64_t leg_match_id = 0;
+};
+
+struct OrderExecutedMsg {
+    static constexpr uint16_t kHeaderSize = 57;
+    static constexpr size_t   kMaxInlineLegs = 49; // (1484 - 57) / 29 == 49
+    char     trading_venue[3]{};
+    uint64_t time_of_event = 0;
+    uint64_t tradable_instrument_id = 0;
+    int64_t  price = kNullInt64;
+    uint32_t volume = 0;
+    uint64_t order_id = kNullUint64;
+    uint64_t match_id = 0;
+    uint8_t  trade_cancel_flag = 0;
+    uint8_t  sub_type_of_trade = 0;
+    char     trade_buy_sell = ' ';
+    uint32_t strategy_leg_count = 0;
+    std::array<OrderExecutedLeg, kMaxInlineLegs> legs{};
+};
+
+// 4.4.2 Trade Statistics - Intraday (352) — Fixed 46 bytes
+struct TradeStatsIntradayMsg {
+    static constexpr uint16_t kFixedSize = 46;
+    char     trading_venue[3]{};
+    uint64_t time_of_event = 0;
+    uint64_t tradable_instrument_id = 0;
+    int64_t  open_price = kNullInt64;
+    int64_t  trade_high = kNullInt64;
+    int64_t  trade_low = kNullInt64;
+};
+
+// 5.2.1 Market State - Product (310) — Fixed 19 bytes
+struct MarketStateProductMsg {
+    static constexpr uint16_t kFixedSize = 19;
+    char     trading_venue[3]{};
+    uint64_t time_of_event = 0;
+    char     product_code[3]{};
+    uint8_t  trading_state = 0;
+    char     ring_session[3]{};
+};
+
+// 5.3.1 Market Data Order (328) — 49 + 13 * RecordCount bytes
+struct MarketDataOrderLeg {
+    static constexpr size_t kByteSize = 13;
+    char     leg_buy_sell = ' ';
+    int64_t  leg_price = kNullInt64;
+    uint32_t leg_volume = 0;
+};
+
+struct MarketDataOrderMsg {
+    static constexpr uint16_t kHeaderSize = 49;
+    static constexpr size_t   kMaxInlineLegs = 110; // (1484 - 49) / 13 == 110
+    uint64_t time_of_event = 0;
+    uint64_t tradable_instrument_id = 0;
+    char     trading_venue[3]{};
+    char     ring_session[3]{};
+    char     cancellation_reason[3]{};
+    char     product_code[3]{};
+    char     buy_sell = ' ';
+    int64_t  price = kNullInt64;
+    uint32_t volume = kNullUint32;
+    uint16_t remaining_records = 0;
+    uint16_t record_count = 0;
+    uint32_t strategy_leg_count = 0;
+    std::array<MarketDataOrderLeg, kMaxInlineLegs> legs{};
+};
+
+struct MarketDataOrderRecord {
+    uint64_t                        time_of_event = 0;
+    uint64_t                        tradable_instrument_id = 0;
+    char                            trading_venue[3]{};
+    char                            ring_session[3]{};
+    char                            cancellation_reason[3]{};
+    char                            product_code[3]{};
+    char                            buy_sell = ' ';
+    int64_t                         price = kNullInt64;
+    uint32_t                        volume = kNullUint32;
+    uint32_t                        strategy_leg_count = 0;
+    std::vector<MarketDataOrderLeg> legs;
+};
+
+// 5.3.2 Indicative Trade Price (340) — Fixed 33 bytes
+struct IndicativeTradePriceMsg {
+    static constexpr uint16_t kFixedSize = 33;
+    uint64_t time_of_event = 0;
+    uint64_t tradable_instrument_id = 0;
+    char     trading_venue[3]{};
+    char     ring_session[3]{};
+    uint8_t  indicative_price_type = 0;
+    int64_t  indicative_trade_price = kNullInt64;
+};
+
+// 5.4.1 Reference Price (401) — Fixed 98 bytes (also accepts 102 bytes ignoring trailing 4 bytes)
+struct ReferencePriceMsg {
+    static constexpr uint16_t kFixedSize    = 98;
+    static constexpr uint16_t kAltFixedSize = 102;
+    uint64_t time_of_event = 0;
+    char     category = ' ';
+    char     price_type[33]{};
+    char     price_status[13]{};
+    uint32_t business_date = 0;
+    uint64_t instrument_id = kNullUint64;
+    char     product_code[3]{};
+    char     currency_code[4]{};
+    int64_t  bid = kNullInt64;
+    int64_t  price = kNullInt64;
+    int64_t  ask = kNullInt64;
+};
+
+// 5.4.2 Reference Forward Curve Price (402) — 37 + 28 * RecordCount bytes
+struct ForwardCurveRecord {
+    static constexpr size_t kByteSize = 28;
+    int64_t  price = kNullInt64;
+    uint32_t prompt_date_1 = 0;
+    char     prompt_date_label_1[7]{};
+    uint32_t prompt_date_2 = kNullUint32;
+    char     prompt_date_label_2[7]{};
+};
+
+struct ReferenceForwardCurvePriceMsg {
+    static constexpr uint16_t kHeaderSize = 37;
+    static constexpr size_t   kMaxInlineRecords = 51; // (1484 - 37) / 28 == 51
+    uint64_t time_of_event = 0;
+    uint32_t business_date = 0;
+    char     product_code[3]{};
+    char     price_status[13]{};
+    char     currency_code[4]{};
+    uint16_t remaining_records = 0;
+    uint16_t record_count = 0;
+    std::array<ForwardCurveRecord, kMaxInlineRecords> records{};
+};
+
+// 5.4.3 Reference FX Rate (403) — Fixed 29 bytes (no TimeOfEvent)
+struct ReferenceFxRateMsg {
+    static constexpr uint16_t kFixedSize = 29;
+    char     category = ' ';
+    char     type[3]{};
+    uint32_t business_date = 0;
+    uint32_t maturity_date = 0;
+    char     base_currency_code[4]{};
+    char     target_currency_code[4]{};
+    int64_t  conversion_rate = kNullInt64;
+};
+
+// 5.4.4 Reference Volatility Price (404) — 36 + 50 * RecordCount bytes
+struct VolatilityPointRecord {
+    static constexpr size_t kByteSize = 50;
+    char    surface_domain = ' ';
+    int64_t delta = kNullInt64;
+    int64_t strike_price = kNullInt64;
+    uint8_t atm = 0;
+    int64_t call_volatility = kNullInt64;
+    int64_t put_volatility = kNullInt64;
+    int64_t call_premium = kNullInt64;
+    int64_t put_premium = kNullInt64;
+};
+
+struct ReferenceVolatilityPriceMsg {
+    static constexpr uint16_t kHeaderSize = 36;
+    static constexpr size_t   kMaxInlineRecords = 28; // (1484 - 36) / 50 == 28
+    uint64_t time_of_event = 0;
+    uint32_t business_date = 0;
+    char     contract_code[13]{};
+    uint32_t expiry_date = 0;
+    uint16_t remaining_records = 0;
+    uint16_t record_count = 0;
+    std::array<VolatilityPointRecord, kMaxInlineRecords> records{};
+};
+
+// 5.4.5 Reference Auction Price (405) — 27 + 3 * NumPriceType + 11 * (sum NumCurrencyPrices) bytes
+struct AuctionCurrencyPrice {
+    static constexpr size_t kByteSize = 11;
+    char     currency_code[4]{};
+    uint64_t price = kNullUint64; // Spec 5.4.5: unsigned Uint64 (6 implied decimals)
+};
+
+struct AuctionPriceTypeGroup {
+    static constexpr size_t kHeaderSize = 3;
+    char                              auction_price_type = ' ';
+    uint16_t                          num_currency_prices = 0;
+    std::vector<AuctionCurrencyPrice> currency_prices;
+};
+
+struct ReferenceAuctionPriceMsg {
+    static constexpr uint16_t kHeaderSize = 27;
+    uint64_t                           time_of_event = 0;
+    char                               category = ' ';
+    uint32_t                           business_date = 0;
+    char                               commodity[3]{};
+    char                               session[3]{};
+    uint16_t                           bid_volume = 0;
+    uint16_t                           ask_volume = 0;
+    uint16_t                           num_price_type = 0;
+    std::vector<AuctionPriceTypeGroup> price_types;
+};
+
+// 5.5.1 Open Interest (420) — Fixed 36 bytes (no TimeOfEvent)
+struct OpenInterestMsg {
+    static constexpr uint16_t kFixedSize = 36;
+    uint32_t business_date = 0;
+    char     type = ' ';
+    uint64_t instrument_id = 0;
+    char     product_code[3]{};
+    char     contract_code[13]{};
+    char     contract_type = ' ';
+    uint32_t volume = 0;
+};
+
+// 5.5.2 Open Interest Band (421) — 30 + 12 * DateBandCount bytes (no TimeOfEvent)
+struct OpenInterestDateBand {
+    static constexpr size_t kByteSize = 12;
+    uint32_t from_date = 0;
+    uint32_t to_date = 0;
+    uint32_t volume = 0;
+};
+
+struct OpenInterestBandMsg {
+    static constexpr uint16_t kHeaderSize = 30;
+    static constexpr size_t   kMaxInlineBands = 121; // (1484 - 30) / 12 == 121
+    uint32_t business_date = 0;
+    char     product_code[3]{};
+    char     contract_code[13]{};
+    char     contract_type = ' ';
+    char     currency_code[4]{};
+    uint32_t date_band_count = 0;
+    std::array<OpenInterestDateBand, kMaxInlineBands> bands{};
+};
+
+// 5.5.3 Position Band (422) — 18 + 20*L + 14*(sum LP_i) + 20*S + 14*(sum SP_j) bytes (no TimeOfEvent)
+struct PositionPromptEntry {
+    static constexpr size_t kByteSize = 14;
+    char     prompt_date_label[7]{};
+    uint32_t expiry_date = 0;
+    uint32_t participant_count = 0;
+};
+
+struct PositionBandGroup {
+    static constexpr size_t kHeaderSize = 20;
+    int64_t                          lower_value = kNullInt64;
+    int64_t                          upper_value = kNullInt64;
+    uint32_t                         prompt_date_count = 0;
+    std::vector<PositionPromptEntry> prompts;
+};
+
+struct PositionBandMsg {
+    static constexpr uint16_t kHeaderSize = 18;
+    uint32_t                       business_date = 0;
+    char                           product_code[3]{};
+    uint32_t                       long_position_band_count = 0;
+    uint32_t                       short_position_band_count = 0;
+    std::vector<PositionBandGroup> long_bands;
+    std::vector<PositionBandGroup> short_bands;
+};
+
+// 5.5.4 Warrant Band (423) — 26 + 20 * BandCount bytes (no TimeOfEvent)
+struct WarrantBandEntry {
+    static constexpr size_t kByteSize = 20;
+    int64_t  lower_value = kNullInt64;
+    int64_t  upper_value = kNullInt64;
+    uint32_t participant_count = 0;
+};
+
+struct WarrantBandMsg {
+    static constexpr uint16_t kHeaderSize = 26;
+    static constexpr size_t   kMaxInlineBands = 72; // (1484 - 26) / 20 == 72
+    uint32_t business_date = 0;
+    char     type[5]{};
+    char     product_code[3]{};
+    int64_t  unreported_warrants = kNullInt64;
+    uint32_t band_count = 0;
+    std::array<WarrantBandEntry, kMaxInlineBands> bands{};
+};
+
+// 5.5.5 Trading Volume (424) — Fixed 40 bytes (no TimeOfEvent)
+struct TradingVolumeMsg {
+    static constexpr uint16_t kFixedSize = 40;
+    uint32_t business_date = 0;
+    uint32_t trade_date = 0;
+    char     calculation_type = ' ';
+    uint64_t instrument_id = 0;
+    char     product_code[3]{};
+    char     contract_code[13]{};
+    char     contract_type = ' ';
+    uint32_t volume = 0;
+};
+
+// 5.5.6 Warehouse Stock Movement (426) — 24 + 17 * RecordCount bytes (no TimeOfEvent)
+struct WarehouseStockRecord {
+    static constexpr size_t kByteSize = 17;
+    char    product_code[3]{};
+    char    location[5]{};
+    char    grade_code[5]{};
+    char    stock_status[4]{};
+    int32_t stock_quantity = kNullInt32; // Signed Int32 (MOV net movement can be negative)
+};
+
+struct WarehouseStockMovementMsg {
+    static constexpr uint16_t kHeaderSize = 24;
+    static constexpr size_t   kMaxInlineRecords = 85; // (1484 - 24) / 17 == 85
+    uint32_t report_date = 0;
+    char     report_level[13]{};
+    uint16_t remaining_records = 0;
+    uint16_t record_count = 0;
+    std::array<WarehouseStockRecord, kMaxInlineRecords> records{};
+};
+
 // Strict length-checked decoders (all return false on truncated/malformed input)
 bool decodeContractDef(const uint8_t* bytes, uint16_t size, ContractDefMsg& out) noexcept;
 bool decodeOutrightDef(const uint8_t* bytes, uint16_t size, OutrightDefMsg& out) noexcept;
@@ -407,6 +763,25 @@ bool decodeOrderBookClear(const uint8_t* bytes, uint16_t size, OrderBookClearMsg
 bool decodeQuoteRequest(const uint8_t* bytes, uint16_t size, QuoteRequestMsg& out) noexcept;
 bool decodeMarketDataTrade(const uint8_t* bytes, uint16_t size, MarketDataTradeMsg& out) noexcept;
 bool decodeTradeStatsEod(const uint8_t* bytes, uint16_t size, TradeStatsEodMsg& out) noexcept;
+bool decodeOrderAdd(const uint8_t* bytes, uint16_t size, OrderAddAmendMsg& out) noexcept;
+bool decodeOrderAmend(const uint8_t* bytes, uint16_t size, OrderAddAmendMsg& out) noexcept;
+bool decodeOrderCancel(const uint8_t* bytes, uint16_t size, OrderCancelMsg& out) noexcept;
+bool decodeOrderExecuted(const uint8_t* bytes, uint16_t size, OrderExecutedMsg& out) noexcept;
+bool decodeTradeStatsIntraday(const uint8_t* bytes, uint16_t size, TradeStatsIntradayMsg& out) noexcept;
+bool decodeMarketStateProduct(const uint8_t* bytes, uint16_t size, MarketStateProductMsg& out) noexcept;
+bool decodeMarketDataOrder(const uint8_t* bytes, uint16_t size, MarketDataOrderMsg& out) noexcept;
+bool decodeIndicativeTradePrice(const uint8_t* bytes, uint16_t size, IndicativeTradePriceMsg& out) noexcept;
+bool decodeReferencePrice(const uint8_t* bytes, uint16_t size, ReferencePriceMsg& out) noexcept;
+bool decodeReferenceForwardCurvePrice(const uint8_t* bytes, uint16_t size, ReferenceForwardCurvePriceMsg& out) noexcept;
+bool decodeReferenceFxRate(const uint8_t* bytes, uint16_t size, ReferenceFxRateMsg& out) noexcept;
+bool decodeReferenceVolatilityPrice(const uint8_t* bytes, uint16_t size, ReferenceVolatilityPriceMsg& out) noexcept;
+bool decodeReferenceAuctionPrice(const uint8_t* bytes, uint16_t size, ReferenceAuctionPriceMsg& out) noexcept;
+bool decodeOpenInterest(const uint8_t* bytes, uint16_t size, OpenInterestMsg& out) noexcept;
+bool decodeOpenInterestBand(const uint8_t* bytes, uint16_t size, OpenInterestBandMsg& out) noexcept;
+bool decodePositionBand(const uint8_t* bytes, uint16_t size, PositionBandMsg& out) noexcept;
+bool decodeWarrantBand(const uint8_t* bytes, uint16_t size, WarrantBandMsg& out) noexcept;
+bool decodeTradingVolume(const uint8_t* bytes, uint16_t size, TradingVolumeMsg& out) noexcept;
+bool decodeWarehouseStockMovement(const uint8_t* bytes, uint16_t size, WarehouseStockMovementMsg& out) noexcept;
 
 // Generic Fragmented Message Reassembler (Developer Guide 5.3 / DESIGN 7.1 item 5):
 // Accumulates multi-message record fragments until RemainingRecords == RecordCount.

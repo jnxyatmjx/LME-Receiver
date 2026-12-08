@@ -21,21 +21,27 @@
 namespace lme::md {
 
 enum class PersistStream : uint8_t {
-    TopOfBook             = 0,
-    AggBook               = 1,
-    MarketDataTrade       = 2,
-    InstrumentState       = 3,
-    IndicativeOpen        = 4,
-    EodStats              = 5,
-    ContractDef           = 6,
-    OutrightDef           = 7,
-    StrategyDef           = 8,
-    PriceLimits           = 9,
-    InstrumentDef         = 10,
-    TradableInstrumentDef = 11
+    TopOfBook                = 0,
+    AggBook                  = 1,
+    MarketDataTrade          = 2,
+    InstrumentState          = 3,
+    IndicativeOpen           = 4,
+    EodStats                 = 5,
+    ContractDef              = 6,
+    OutrightDef              = 7,
+    StrategyDef              = 8,
+    PriceLimits              = 9,
+    InstrumentDef            = 10,
+    TradableInstrumentDef    = 11,
+    FuturesL3OrderByOrder    = 12,
+    FuturesIntradayStats     = 13,
+    IorStatusOrdersTrade     = 14,
+    PrmRefPrices             = 15,
+    PrmDailySummaryPositions = 16,
+    PrmDailySummaryWarrants  = 17
 };
 
-inline constexpr size_t kPersistStreamCount = 12;
+inline constexpr size_t kPersistStreamCount = 18;
 
 // Computes the Europe/London calendar trading day (YYYYMMDD) from an LME event timestamp (ns since Unix epoch).
 // Timezone implementation choice: Option (b) — self-contained statutory GMT/BST calendar calculation:
@@ -92,6 +98,26 @@ public:
     void onPriceLimits(LogicalChannelIndex ch_idx, uint64_t pkt_send_time_ns, const PriceLimitsMsg& msg) noexcept;
     void onInstrumentDef(LogicalChannelIndex ch_idx, const InstrumentDefRecord& rec) noexcept;
     void onTradableInstrumentDef(LogicalChannelIndex ch_idx, const TradableInstrumentDefRecord& rec) noexcept;
+    void onOrderAdd(LogicalChannelIndex ch_idx, MessageSource src, const OrderAddAmendMsg& msg) noexcept;
+    void onOrderAmend(LogicalChannelIndex ch_idx, MessageSource src, const OrderAddAmendMsg& msg) noexcept;
+    void onOrderCancel(LogicalChannelIndex ch_idx, MessageSource src, const OrderCancelMsg& msg) noexcept;
+    void onOrderExecuted(LogicalChannelIndex ch_idx, MessageSource src, const OrderExecutedMsg& msg) noexcept;
+    void onOrderBookClear(LogicalChannelIndex ch_idx, MessageSource src, const OrderBookClearMsg& msg) noexcept;
+    void onIntradayStats(LogicalChannelIndex ch_idx, MessageSource src, const TradeStatsIntradayMsg& msg) noexcept;
+    void onProductState(LogicalChannelIndex ch_idx, MessageSource src, const MarketStateProductMsg& msg) noexcept;
+    void onMarketDataOrder(LogicalChannelIndex ch_idx, MessageSource src, const MarketDataOrderRecord& rec) noexcept;
+    void onIndicativeTradePrice(LogicalChannelIndex ch_idx, MessageSource src, const IndicativeTradePriceMsg& msg) noexcept;
+    void onReferencePrice(LogicalChannelIndex ch_idx, MessageSource src, uint64_t pkt_send_time_ns, const ReferencePriceMsg& msg) noexcept;
+    void onReferenceForwardCurvePrice(LogicalChannelIndex ch_idx, MessageSource src, uint64_t pkt_send_time_ns, const ReferenceForwardCurvePriceMsg& msg) noexcept;
+    void onReferenceFxRate(LogicalChannelIndex ch_idx, MessageSource src, uint64_t pkt_send_time_ns, const ReferenceFxRateMsg& msg) noexcept;
+    void onReferenceVolatilityPrice(LogicalChannelIndex ch_idx, MessageSource src, uint64_t pkt_send_time_ns, const ReferenceVolatilityPriceMsg& msg) noexcept;
+    void onReferenceAuctionPrice(LogicalChannelIndex ch_idx, MessageSource src, uint64_t pkt_send_time_ns, const ReferenceAuctionPriceMsg& msg) noexcept;
+    void onOpenInterest(LogicalChannelIndex ch_idx, MessageSource src, uint64_t pkt_send_time_ns, const OpenInterestMsg& msg) noexcept;
+    void onOpenInterestBand(LogicalChannelIndex ch_idx, MessageSource src, uint64_t pkt_send_time_ns, const OpenInterestBandMsg& msg) noexcept;
+    void onPositionBand(LogicalChannelIndex ch_idx, MessageSource src, uint64_t pkt_send_time_ns, const PositionBandMsg& msg) noexcept;
+    void onWarrantBand(LogicalChannelIndex ch_idx, MessageSource src, uint64_t pkt_send_time_ns, const WarrantBandMsg& msg) noexcept;
+    void onTradingVolume(LogicalChannelIndex ch_idx, MessageSource src, uint64_t pkt_send_time_ns, const TradingVolumeMsg& msg) noexcept;
+    void onWarehouseStockMovement(LogicalChannelIndex ch_idx, MessageSource src, uint64_t pkt_send_time_ns, const WarehouseStockMovementMsg& msg) noexcept;
 
     uint64_t enqueuedCount() const noexcept { return enqueued_count_.load(std::memory_order_relaxed); }
     uint64_t writtenCount() const noexcept { return written_count_.load(std::memory_order_relaxed); }
@@ -116,6 +142,7 @@ private:
     };
 
     void enqueueRecord(const PersistedRecord& rec) noexcept;
+    void putChannelPrefix(void* rb_ptr, LogicalChannelIndex ch_idx) const noexcept;
     void writerThreadLoop() noexcept;
     void writeRecordOnWriterThread(const PersistedRecord& rec) noexcept;
     std::FILE* ensureStreamFileOpen(PersistStream stream, uint32_t yyyymmdd) noexcept;

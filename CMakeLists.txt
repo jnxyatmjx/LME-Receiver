@@ -114,6 +114,7 @@ add_lme_test(test_config tests/test_config.cpp)
 add_lme_test(test_reception tests/test_reception.cpp)
 add_lme_test(test_blackout_restart tests/test_blackout_restart.cpp)
 add_lme_test(test_persistence tests/test_persistence.cpp)
+add_lme_test(test_new_channels tests/test_new_channels.cpp)
 
 add_test(
     NAME check_no_hardcoded_multicast

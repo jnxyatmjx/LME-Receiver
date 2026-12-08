@@ -548,6 +548,561 @@ std::vector<uint8_t> buildTradeStatsEodMsg(uint64_t tradable_instrument_id,
     return m;
 }
 
+namespace {
+
+std::vector<uint8_t> buildOrderAddAmendImpl(uint16_t msg_type,
+                                            uint64_t tradable_instrument_id,
+                                            uint64_t order_id,
+                                            char buy_sell,
+                                            uint32_t volume,
+                                            int64_t price,
+                                            uint32_t order_book_position,
+                                            uint64_t time_of_event,
+                                            uint64_t t1,
+                                            uint64_t t2,
+                                            uint64_t t3,
+                                            const std::string& venue) {
+    std::vector<uint8_t> m;
+    m.reserve(OrderAddAmendMsg::kFixedSize);
+    appendLeU16(m, OrderAddAmendMsg::kFixedSize);
+    appendLeU16(m, msg_type);
+    appendAsciiPadded(m, venue, 2);
+    appendLeU64(m, time_of_event);
+    appendLeU64(m, t1);
+    appendLeU64(m, t2);
+    appendLeU64(m, t3);
+    appendLeU64(m, tradable_instrument_id);
+    appendLeU64(m, order_id);
+    appendLeU8(m, static_cast<uint8_t>(buy_sell));
+    appendLeU32(m, volume);
+    appendLeI64(m, price);
+    appendLeU32(m, order_book_position);
+    appendAsciiPadded(m, "", 1); // Filler (1B)
+    assert(m.size() == OrderAddAmendMsg::kFixedSize);
+    return m;
+}
+
+} // namespace
+
+std::vector<uint8_t> buildOrderAddMsg(uint64_t tradable_instrument_id,
+                                      uint64_t order_id,
+                                      char buy_sell,
+                                      uint32_t volume,
+                                      int64_t price,
+                                      uint32_t order_book_position,
+                                      uint64_t time_of_event,
+                                      uint64_t t1,
+                                      uint64_t t2,
+                                      uint64_t t3,
+                                      const std::string& venue) {
+    return buildOrderAddAmendImpl(kMsgTypeOrderAdd, tradable_instrument_id, order_id, buy_sell,
+                                  volume, price, order_book_position, time_of_event, t1, t2, t3, venue);
+}
+
+std::vector<uint8_t> buildOrderAmendMsg(uint64_t tradable_instrument_id,
+                                        uint64_t order_id,
+                                        char buy_sell,
+                                        uint32_t volume,
+                                        int64_t price,
+                                        uint32_t order_book_position,
+                                        uint64_t time_of_event,
+                                        uint64_t t1,
+                                        uint64_t t2,
+                                        uint64_t t3,
+                                        const std::string& venue) {
+    return buildOrderAddAmendImpl(kMsgTypeOrderAmend, tradable_instrument_id, order_id, buy_sell,
+                                  volume, price, order_book_position, time_of_event, t1, t2, t3, venue);
+}
+
+std::vector<uint8_t> buildOrderCancelMsg(uint64_t tradable_instrument_id,
+                                         uint64_t order_id,
+                                         char buy_sell,
+                                         uint64_t time_of_event,
+                                         uint64_t t1,
+                                         uint64_t t2,
+                                         uint64_t t3,
+                                         const std::string& venue) {
+    std::vector<uint8_t> m;
+    m.reserve(OrderCancelMsg::kFixedSize);
+    appendLeU16(m, OrderCancelMsg::kFixedSize);
+    appendLeU16(m, kMsgTypeOrderCancel);
+    appendAsciiPadded(m, venue, 2);
+    appendLeU64(m, time_of_event);
+    appendLeU64(m, t1);
+    appendLeU64(m, t2);
+    appendLeU64(m, t3);
+    appendLeU64(m, tradable_instrument_id);
+    appendLeU64(m, order_id);
+    appendLeU8(m, static_cast<uint8_t>(buy_sell));
+    appendAsciiPadded(m, "", 1); // Filler (1B)
+    assert(m.size() == OrderCancelMsg::kFixedSize);
+    return m;
+}
+
+std::vector<uint8_t> buildOrderExecutedMsg(uint64_t tradable_instrument_id,
+                                           int64_t price,
+                                           uint32_t volume,
+                                           uint64_t order_id,
+                                           uint64_t match_id,
+                                           char trade_buy_sell,
+                                           uint8_t cancel_flag,
+                                           uint8_t sub_type,
+                                           const std::vector<OrderExecutedLeg>& legs,
+                                           uint64_t time_of_event,
+                                           const std::string& venue) {
+    const uint32_t leg_count = static_cast<uint32_t>(legs.size());
+    const uint16_t total_size = static_cast<uint16_t>(
+        OrderExecutedMsg::kHeaderSize + leg_count * OrderExecutedLeg::kByteSize);
+    std::vector<uint8_t> m;
+    m.reserve(total_size);
+    appendLeU16(m, total_size);
+    appendLeU16(m, kMsgTypeOrderExecuted);
+    appendAsciiPadded(m, venue, 2);
+    appendLeU64(m, time_of_event);
+    appendLeU64(m, tradable_instrument_id);
+    appendLeI64(m, price);
+    appendLeU32(m, volume);
+    appendLeU64(m, order_id);
+    appendLeU64(m, match_id);
+    appendLeU8(m, cancel_flag);
+    appendLeU8(m, sub_type);
+    appendLeU8(m, static_cast<uint8_t>(trade_buy_sell));
+    appendLeU32(m, leg_count);
+    for (const auto& leg : legs) {
+        appendLeU64(m, leg.leg_tradable_instrument_id);
+        appendLeU8(m, static_cast<uint8_t>(leg.leg_buy_sell));
+        appendLeI64(m, leg.leg_price);
+        appendLeU32(m, leg.leg_volume);
+        appendLeU64(m, leg.leg_match_id);
+    }
+    assert(m.size() == total_size);
+    return m;
+}
+
+std::vector<uint8_t> buildTradeStatsIntradayMsg(uint64_t tradable_instrument_id,
+                                                int64_t open_px,
+                                                int64_t high_px,
+                                                int64_t low_px,
+                                                uint64_t time_of_event,
+                                                const std::string& venue) {
+    std::vector<uint8_t> m;
+    m.reserve(TradeStatsIntradayMsg::kFixedSize);
+    appendLeU16(m, TradeStatsIntradayMsg::kFixedSize);
+    appendLeU16(m, kMsgTypeTradeStatsIntraday);
+    appendAsciiPadded(m, venue, 2);
+    appendLeU64(m, time_of_event);
+    appendLeU64(m, tradable_instrument_id);
+    appendLeI64(m, open_px);
+    appendLeI64(m, high_px);
+    appendLeI64(m, low_px);
+    assert(m.size() == TradeStatsIntradayMsg::kFixedSize);
+    return m;
+}
+
+std::vector<uint8_t> buildMarketStateProductMsg(const std::string& product_code,
+                                                uint8_t trading_state,
+                                                const std::string& ring_session,
+                                                uint64_t time_of_event,
+                                                const std::string& venue) {
+    std::vector<uint8_t> m;
+    m.reserve(MarketStateProductMsg::kFixedSize);
+    appendLeU16(m, MarketStateProductMsg::kFixedSize);
+    appendLeU16(m, kMsgTypeMarketStateProduct);
+    appendAsciiPadded(m, venue, 2);
+    appendLeU64(m, time_of_event);
+    appendAsciiPadded(m, product_code, 2);
+    appendLeU8(m, trading_state);
+    appendAsciiPadded(m, ring_session, 2);
+    assert(m.size() == MarketStateProductMsg::kFixedSize);
+    return m;
+}
+
+std::vector<uint8_t> buildMarketDataOrderMsg(uint64_t tradable_instrument_id,
+                                             const std::string& venue,
+                                             const std::string& ring_session,
+                                             const std::string& cancellation_reason,
+                                             const std::string& product_code,
+                                             char buy_sell,
+                                             int64_t price,
+                                             uint32_t volume,
+                                             uint16_t remaining_records,
+                                             const std::vector<MarketDataOrderLeg>& legs,
+                                             uint32_t strategy_leg_count,
+                                             uint64_t time_of_event) {
+    const uint16_t record_count = static_cast<uint16_t>(legs.size());
+    const uint16_t total_size = static_cast<uint16_t>(
+        MarketDataOrderMsg::kHeaderSize + record_count * MarketDataOrderLeg::kByteSize);
+    std::vector<uint8_t> m;
+    m.reserve(total_size);
+    appendLeU16(m, total_size);
+    appendLeU16(m, kMsgTypeMarketDataOrder);
+    appendLeU64(m, time_of_event);
+    appendLeU64(m, tradable_instrument_id);
+    appendAsciiPadded(m, venue, 2);
+    appendAsciiPadded(m, ring_session, 2);
+    appendAsciiPadded(m, cancellation_reason, 2);
+    appendAsciiPadded(m, product_code, 2);
+    appendLeU8(m, static_cast<uint8_t>(buy_sell));
+    appendLeI64(m, price);
+    appendLeU32(m, volume);
+    appendLeU16(m, remaining_records);
+    appendLeU16(m, record_count);
+    appendLeU32(m, strategy_leg_count);
+    for (const auto& leg : legs) {
+        appendLeU8(m, static_cast<uint8_t>(leg.leg_buy_sell));
+        appendLeI64(m, leg.leg_price);
+        appendLeU32(m, leg.leg_volume);
+    }
+    assert(m.size() == total_size);
+    return m;
+}
+
+std::vector<uint8_t> buildIndicativeTradePriceMsg(uint64_t tradable_instrument_id,
+                                                  const std::string& venue,
+                                                  const std::string& ring_session,
+                                                  uint8_t indicative_price_type,
+                                                  int64_t indicative_trade_price,
+                                                  uint64_t time_of_event) {
+    std::vector<uint8_t> m;
+    m.reserve(IndicativeTradePriceMsg::kFixedSize);
+    appendLeU16(m, IndicativeTradePriceMsg::kFixedSize);
+    appendLeU16(m, kMsgTypeIndicativeTradePrice);
+    appendLeU64(m, time_of_event);
+    appendLeU64(m, tradable_instrument_id);
+    appendAsciiPadded(m, venue, 2);
+    appendAsciiPadded(m, ring_session, 2);
+    appendLeU8(m, indicative_price_type);
+    appendLeI64(m, indicative_trade_price);
+    assert(m.size() == IndicativeTradePriceMsg::kFixedSize);
+    return m;
+}
+
+std::vector<uint8_t> buildReferencePriceMsg(char category,
+                                            const std::string& price_type,
+                                            const std::string& price_status,
+                                            uint32_t business_date,
+                                            uint64_t instrument_id,
+                                            const std::string& product_code,
+                                            const std::string& currency_code,
+                                            int64_t bid,
+                                            int64_t price,
+                                            int64_t ask,
+                                            uint64_t time_of_event,
+                                            bool use_alt_102_size) {
+    const uint16_t total_size = use_alt_102_size
+                                    ? ReferencePriceMsg::kAltFixedSize
+                                    : ReferencePriceMsg::kFixedSize;
+    std::vector<uint8_t> m;
+    m.reserve(total_size);
+    appendLeU16(m, total_size);
+    appendLeU16(m, kMsgTypeReferencePrice);
+    appendLeU64(m, time_of_event);
+    appendLeU8(m, static_cast<uint8_t>(category));
+    appendAsciiPadded(m, price_type, 32);
+    appendAsciiPadded(m, price_status, 12);
+    appendLeU32(m, business_date);
+    appendLeU64(m, instrument_id);
+    appendAsciiPadded(m, product_code, 2);
+    appendAsciiPadded(m, currency_code, 3);
+    appendLeI64(m, bid);
+    appendLeI64(m, price);
+    appendLeI64(m, ask);
+    if (use_alt_102_size) {
+        appendAsciiPadded(m, "XXXX", 4); // Trailing 4B filler ignored by decoder
+    }
+    assert(m.size() == total_size);
+    return m;
+}
+
+std::vector<uint8_t> buildReferenceForwardCurvePriceMsg(uint32_t business_date,
+                                                        const std::string& product_code,
+                                                        const std::string& price_status,
+                                                        const std::string& currency_code,
+                                                        uint16_t remaining_records,
+                                                        const std::vector<ForwardCurveRecord>& records,
+                                                        uint64_t time_of_event) {
+    const uint16_t record_count = static_cast<uint16_t>(records.size());
+    const uint16_t total_size = static_cast<uint16_t>(
+        ReferenceForwardCurvePriceMsg::kHeaderSize + record_count * ForwardCurveRecord::kByteSize);
+    std::vector<uint8_t> m;
+    m.reserve(total_size);
+    appendLeU16(m, total_size);
+    appendLeU16(m, kMsgTypeReferenceForwardCurvePrice);
+    appendLeU64(m, time_of_event);
+    appendLeU32(m, business_date);
+    appendAsciiPadded(m, product_code, 2);
+    appendAsciiPadded(m, price_status, 12);
+    appendAsciiPadded(m, currency_code, 3);
+    appendLeU16(m, remaining_records);
+    appendLeU16(m, record_count);
+    for (const auto& r : records) {
+        appendLeI64(m, r.price);
+        appendLeU32(m, r.prompt_date_1);
+        appendAsciiPadded(m, r.prompt_date_label_1, 6);
+        appendLeU32(m, r.prompt_date_2);
+        appendAsciiPadded(m, r.prompt_date_label_2, 6);
+    }
+    assert(m.size() == total_size);
+    return m;
+}
+
+std::vector<uint8_t> buildReferenceFxRateMsg(char category,
+                                             const std::string& fx_type,
+                                             uint32_t business_date,
+                                             uint32_t maturity_date,
+                                             const std::string& base_ccy,
+                                             const std::string& target_ccy,
+                                             int64_t conversion_rate) {
+    std::vector<uint8_t> m;
+    m.reserve(ReferenceFxRateMsg::kFixedSize);
+    appendLeU16(m, ReferenceFxRateMsg::kFixedSize);
+    appendLeU16(m, kMsgTypeReferenceFxRate);
+    appendLeU8(m, static_cast<uint8_t>(category));
+    appendAsciiPadded(m, fx_type, 2);
+    appendLeU32(m, business_date);
+    appendLeU32(m, maturity_date);
+    appendAsciiPadded(m, base_ccy, 3);
+    appendAsciiPadded(m, target_ccy, 3);
+    appendLeI64(m, conversion_rate);
+    assert(m.size() == ReferenceFxRateMsg::kFixedSize);
+    return m;
+}
+
+std::vector<uint8_t> buildReferenceVolatilityPriceMsg(uint32_t business_date,
+                                                      const std::string& contract_code,
+                                                      uint32_t expiry_date,
+                                                      uint16_t remaining_records,
+                                                      const std::vector<VolatilityPointRecord>& records,
+                                                      uint64_t time_of_event) {
+    const uint16_t record_count = static_cast<uint16_t>(records.size());
+    const uint16_t total_size = static_cast<uint16_t>(
+        ReferenceVolatilityPriceMsg::kHeaderSize + record_count * VolatilityPointRecord::kByteSize);
+    std::vector<uint8_t> m;
+    m.reserve(total_size);
+    appendLeU16(m, total_size);
+    appendLeU16(m, kMsgTypeReferenceVolatilityPrice);
+    appendLeU64(m, time_of_event);
+    appendLeU32(m, business_date);
+    appendAsciiPadded(m, contract_code, 12);
+    appendLeU32(m, expiry_date);
+    appendLeU16(m, remaining_records);
+    appendLeU16(m, record_count);
+    for (const auto& p : records) {
+        appendLeU8(m, static_cast<uint8_t>(p.surface_domain));
+        appendLeI64(m, p.delta);
+        appendLeI64(m, p.strike_price);
+        appendLeU8(m, p.atm);
+        appendLeI64(m, p.call_volatility);
+        appendLeI64(m, p.put_volatility);
+        appendLeI64(m, p.call_premium);
+        appendLeI64(m, p.put_premium);
+    }
+    assert(m.size() == total_size);
+    return m;
+}
+
+std::vector<uint8_t> buildReferenceAuctionPriceMsg(char category,
+                                                   uint32_t business_date,
+                                                   const std::string& commodity,
+                                                   const std::string& session,
+                                                   uint16_t bid_volume,
+                                                   uint16_t ask_volume,
+                                                   const std::vector<AuctionPriceTypeGroup>& price_types,
+                                                   uint64_t time_of_event) {
+    size_t total = ReferenceAuctionPriceMsg::kHeaderSize;
+    for (const auto& grp : price_types) {
+        total += AuctionPriceTypeGroup::kHeaderSize +
+                 grp.currency_prices.size() * AuctionCurrencyPrice::kByteSize;
+    }
+    const uint16_t total_size = static_cast<uint16_t>(total);
+    std::vector<uint8_t> m;
+    m.reserve(total_size);
+    appendLeU16(m, total_size);
+    appendLeU16(m, kMsgTypeReferenceAuctionPrice);
+    appendLeU64(m, time_of_event);
+    appendLeU8(m, static_cast<uint8_t>(category));
+    appendLeU32(m, business_date);
+    appendAsciiPadded(m, commodity, 2);
+    appendAsciiPadded(m, session, 2);
+    appendLeU16(m, bid_volume);
+    appendLeU16(m, ask_volume);
+    appendLeU16(m, static_cast<uint16_t>(price_types.size()));
+    for (const auto& grp : price_types) {
+        appendLeU8(m, static_cast<uint8_t>(grp.auction_price_type));
+        appendLeU16(m, static_cast<uint16_t>(grp.currency_prices.size()));
+        for (const auto& cp : grp.currency_prices) {
+            appendAsciiPadded(m, cp.currency_code, 3);
+            appendLeU64(m, cp.price);
+        }
+    }
+    assert(m.size() == total_size);
+    return m;
+}
+
+std::vector<uint8_t> buildOpenInterestMsg(uint32_t business_date,
+                                          char type,
+                                          uint64_t instrument_id,
+                                          const std::string& product_code,
+                                          const std::string& contract_code,
+                                          char contract_type,
+                                          uint32_t volume) {
+    std::vector<uint8_t> m;
+    m.reserve(OpenInterestMsg::kFixedSize);
+    appendLeU16(m, OpenInterestMsg::kFixedSize);
+    appendLeU16(m, kMsgTypeOpenInterest);
+    appendLeU32(m, business_date);
+    appendLeU8(m, static_cast<uint8_t>(type));
+    appendLeU64(m, instrument_id);
+    appendAsciiPadded(m, product_code, 2);
+    appendAsciiPadded(m, contract_code, 12);
+    appendLeU8(m, static_cast<uint8_t>(contract_type));
+    appendLeU32(m, volume);
+    assert(m.size() == OpenInterestMsg::kFixedSize);
+    return m;
+}
+
+std::vector<uint8_t> buildOpenInterestBandMsg(uint32_t business_date,
+                                              const std::string& product_code,
+                                              const std::string& contract_code,
+                                              char contract_type,
+                                              const std::string& currency_code,
+                                              const std::vector<OpenInterestDateBand>& bands) {
+    const uint32_t band_count = static_cast<uint32_t>(bands.size());
+    const uint16_t total_size = static_cast<uint16_t>(
+        OpenInterestBandMsg::kHeaderSize + band_count * OpenInterestDateBand::kByteSize);
+    std::vector<uint8_t> m;
+    m.reserve(total_size);
+    appendLeU16(m, total_size);
+    appendLeU16(m, kMsgTypeOpenInterestBand);
+    appendLeU32(m, business_date);
+    appendAsciiPadded(m, product_code, 2);
+    appendAsciiPadded(m, contract_code, 12);
+    appendLeU8(m, static_cast<uint8_t>(contract_type));
+    appendAsciiPadded(m, currency_code, 3);
+    appendLeU32(m, band_count);
+    for (const auto& b : bands) {
+        appendLeU32(m, b.from_date);
+        appendLeU32(m, b.to_date);
+        appendLeU32(m, b.volume);
+    }
+    assert(m.size() == total_size);
+    return m;
+}
+
+std::vector<uint8_t> buildPositionBandMsg(uint32_t business_date,
+                                          const std::string& product_code,
+                                          const std::vector<PositionBandGroup>& long_bands,
+                                          const std::vector<PositionBandGroup>& short_bands) {
+    size_t total = PositionBandMsg::kHeaderSize;
+    for (const auto& b : long_bands) {
+        total += PositionBandGroup::kHeaderSize + b.prompts.size() * PositionPromptEntry::kByteSize;
+    }
+    for (const auto& b : short_bands) {
+        total += PositionBandGroup::kHeaderSize + b.prompts.size() * PositionPromptEntry::kByteSize;
+    }
+    const uint16_t total_size = static_cast<uint16_t>(total);
+    std::vector<uint8_t> m;
+    m.reserve(total_size);
+    appendLeU16(m, total_size);
+    appendLeU16(m, kMsgTypePositionBand);
+    appendLeU32(m, business_date);
+    appendAsciiPadded(m, product_code, 2);
+    appendLeU32(m, static_cast<uint32_t>(long_bands.size()));
+    appendLeU32(m, static_cast<uint32_t>(short_bands.size()));
+    auto appendSection = [&](const std::vector<PositionBandGroup>& groups) {
+        for (const auto& grp : groups) {
+            appendLeI64(m, grp.lower_value);
+            appendLeI64(m, grp.upper_value);
+            appendLeU32(m, static_cast<uint32_t>(grp.prompts.size()));
+            for (const auto& pe : grp.prompts) {
+                appendAsciiPadded(m, pe.prompt_date_label, 6);
+                appendLeU32(m, pe.expiry_date);
+                appendLeU32(m, pe.participant_count);
+            }
+        }
+    };
+    appendSection(long_bands);
+    appendSection(short_bands);
+    assert(m.size() == total_size);
+    return m;
+}
+
+std::vector<uint8_t> buildWarrantBandMsg(uint32_t business_date,
+                                         const std::string& type,
+                                         const std::string& product_code,
+                                         int64_t unreported_warrants,
+                                         const std::vector<WarrantBandEntry>& bands) {
+    const uint32_t band_count = static_cast<uint32_t>(bands.size());
+    const uint16_t total_size = static_cast<uint16_t>(
+        WarrantBandMsg::kHeaderSize + band_count * WarrantBandEntry::kByteSize);
+    std::vector<uint8_t> m;
+    m.reserve(total_size);
+    appendLeU16(m, total_size);
+    appendLeU16(m, kMsgTypeWarrantBand);
+    appendLeU32(m, business_date);
+    appendAsciiPadded(m, type, 4);
+    appendAsciiPadded(m, product_code, 2);
+    appendLeI64(m, unreported_warrants);
+    appendLeU32(m, band_count);
+    for (const auto& b : bands) {
+        appendLeI64(m, b.lower_value);
+        appendLeI64(m, b.upper_value);
+        appendLeU32(m, b.participant_count);
+    }
+    assert(m.size() == total_size);
+    return m;
+}
+
+std::vector<uint8_t> buildTradingVolumeMsg(uint32_t business_date,
+                                           uint32_t trade_date,
+                                           char calculation_type,
+                                           uint64_t instrument_id,
+                                           const std::string& product_code,
+                                           const std::string& contract_code,
+                                           char contract_type,
+                                           uint32_t volume) {
+    std::vector<uint8_t> m;
+    m.reserve(TradingVolumeMsg::kFixedSize);
+    appendLeU16(m, TradingVolumeMsg::kFixedSize);
+    appendLeU16(m, kMsgTypeTradingVolume);
+    appendLeU32(m, business_date);
+    appendLeU32(m, trade_date);
+    appendLeU8(m, static_cast<uint8_t>(calculation_type));
+    appendLeU64(m, instrument_id);
+    appendAsciiPadded(m, product_code, 2);
+    appendAsciiPadded(m, contract_code, 12);
+    appendLeU8(m, static_cast<uint8_t>(contract_type));
+    appendLeU32(m, volume);
+    assert(m.size() == TradingVolumeMsg::kFixedSize);
+    return m;
+}
+
+std::vector<uint8_t> buildWarehouseStockMovementMsg(uint32_t report_date,
+                                                    const std::string& report_level,
+                                                    uint16_t remaining_records,
+                                                    const std::vector<WarehouseStockRecord>& records) {
+    const uint16_t record_count = static_cast<uint16_t>(records.size());
+    const uint16_t total_size = static_cast<uint16_t>(
+        WarehouseStockMovementMsg::kHeaderSize + record_count * WarehouseStockRecord::kByteSize);
+    std::vector<uint8_t> m;
+    m.reserve(total_size);
+    appendLeU16(m, total_size);
+    appendLeU16(m, kMsgTypeWarehouseStockMovement);
+    appendLeU32(m, report_date);
+    appendAsciiPadded(m, report_level, 12);
+    appendLeU16(m, remaining_records);
+    appendLeU16(m, record_count);
+    for (const auto& r : records) {
+        appendAsciiPadded(m, r.product_code, 2);
+        appendAsciiPadded(m, r.location, 4);
+        appendAsciiPadded(m, r.grade_code, 4);
+        appendAsciiPadded(m, r.stock_status, 3);
+        appendLeI32(m, r.stock_quantity);
+    }
+    assert(m.size() == total_size);
+    return m;
+}
+
 std::vector<uint8_t> buildHeartbeatPayload(uint32_t seq_num, uint64_t send_time_ns) {
     std::vector<uint8_t> p;
     p.reserve(16);

@@ -111,9 +111,114 @@ void test312Overrides311AndSnapshotOrderAndPauseVsHalt() {
     LME_ASSERT(biz.marketState().findInstrumentState(201) == nullptr);
 }
 
+void testL3ChannelStateOwnershipIsolationAnd311MemoryOnly() {
+    auto cfg = makeStandardTestConfig(29600);
+    // Append Core_FuturesL3_OrderbyOrder (113/613) with book_level = L3
+    cfg.logical_channels.push_back(
+        {"Core_FuturesL3_OrderbyOrder", ChannelCategory::MarketData, BookLevel::L3, "C3", "Core_Futures_RefData"});
+    EndpointConfig ep_rt{};
+    ep_rt.channel_name = "Core_FuturesL3_OrderbyOrder";
+    ep_rt.ch_id = 113;
+    ep_rt.multicast_ip = "127.0.0.1";
+    ep_rt.port = 29650;
+    ep_rt.stream_role = StreamRole::Realtime;
+    ep_rt.line = FeedLine::LineA;
+    ep_rt.enabled = true;
+    cfg.endpoints.push_back(ep_rt);
+
+    EndpointConfig ep_rf = ep_rt;
+    ep_rf.ch_id = 613;
+    ep_rf.port = 29651;
+    ep_rf.stream_role = StreamRole::Refresh;
+    cfg.endpoints.push_back(ep_rf);
+    resolveAndValidateConfig(cfg);
+
+    const LogicalChannelIndex ref_ch = 0; // Core_Futures_RefData (115)
+    const LogicalChannelIndex l2_ch  = 3; // Core_FuturesL2_AggBook (112)
+    const LogicalChannelIndex l3_ch  = 6; // Core_FuturesL3_OrderbyOrder (113/613)
+
+    size_t inst_state_cb_count = 0;
+    LogicalChannelIndex last_inst_state_ch = kInvalidChannelIndex;
+    size_t iop_cb_count = 0;
+    LogicalChannelIndex last_iop_ch = kInvalidChannelIndex;
+    size_t l3_book_clear_cb_count = 0;
+
+    BusinessCallbacks cb{};
+    cb.on_instrument_state = [&](LogicalChannelIndex ch, const InstrumentMarketState&) {
+        ++inst_state_cb_count;
+        last_inst_state_ch = ch;
+    };
+    cb.on_indicative_open = [&](LogicalChannelIndex ch, const IndicativeOpeningState&) {
+        ++iop_cb_count;
+        last_iop_ch = ch;
+    };
+    cb.on_order_book_clear = [&](LogicalChannelIndex, MessageSource, const OrderBookClearMsg&) {
+        ++l3_book_clear_cb_count;
+    };
+
+    MetricsRegistry metrics;
+    BusinessEngine biz(cfg, metrics, nullptr, cb);
+
+    biz.processEvent(makeSequencedMsgEvent(ref_ch, 115, MessageSource::Realtime, 1,
+                     buildOutrightDefMsg(101, "CADF", "CA", "3M", 'R')));
+
+    // 1. 311 on L2 and L3 is strictly memory-only (NEVER invokes on_instrument_state callback!)
+    biz.processEvent(makeSequencedMsgEvent(l2_ch, 112, MessageSource::Realtime, 1,
+                     buildMarketStateContractMsg("CADF", 2, ' ', 1000ULL)));
+    biz.processEvent(makeSequencedMsgEvent(l3_ch, 113, MessageSource::Realtime, 1,
+                     buildMarketStateContractMsg("CADF", 2, ' ', 1000ULL)));
+    LME_ASSERT(inst_state_cb_count == 0);
+
+    // 2. L2 establishes 312 override & 320 IOP ownership, plus active L2 book
+    biz.processEvent(makeSequencedMsgEvent(l2_ch, 112, MessageSource::Realtime, 2,
+                     buildMarketStateInstrumentMsg(101, 3, 'P', 2000ULL)));
+    biz.processEvent(makeSequencedMsgEvent(l2_ch, 112, MessageSource::Realtime, 3,
+                     buildIndicativeOpeningPriceMsg(101, 9500000000LL, 20, kNullInt64, 2000ULL)));
+    biz.processEvent(makeSequencedMsgEvent(l2_ch, 112, MessageSource::Realtime, 4,
+                     buildAggregateOrderBookMsg(101, {{50, 9500000000LL, 1, 50, 0, 0, 'B', 1, 0}}, 2000ULL)));
+    LME_ASSERT(inst_state_cb_count == 1 && last_inst_state_ch == l2_ch);
+    LME_ASSERT(iop_cb_count == 1 && last_iop_ch == l2_ch);
+    LME_ASSERT(biz.findL2Book(101)->bid_depth == 1);
+
+    // 3. L3 (113) subsequently receives 312, 320, and 327:
+    //    - Persistence callbacks MUST fire with ch == l3_ch
+    //    - L3 327 MUST NOT clear L2's order book!
+    biz.processEvent(makeSequencedMsgEvent(l3_ch, 113, MessageSource::Realtime, 2,
+                     buildMarketStateInstrumentMsg(101, 3, 'P', 2001ULL)));
+    biz.processEvent(makeSequencedMsgEvent(l3_ch, 113, MessageSource::Realtime, 3,
+                     buildIndicativeOpeningPriceMsg(101, 9500000000LL, 20, kNullInt64, 2001ULL)));
+    biz.processEvent(makeSequencedMsgEvent(l3_ch, 113, MessageSource::Realtime, 4,
+                     buildOrderBookClearMsg(101, 2002ULL)));
+    LME_ASSERT(inst_state_cb_count == 2 && last_inst_state_ch == l3_ch);
+    LME_ASSERT(iop_cb_count == 2 && last_iop_ch == l3_ch);
+    LME_ASSERT(l3_book_clear_cb_count == 1);
+    LME_ASSERT(biz.findL2Book(101)->bid_depth == 1); // L2 book untouched by L3 327!
+
+    // 4. Single-channel RFS ResetChannelState on L3 MUST NOT wipe L2's 312 override or IOP state!
+    SequencedEvent l3_reset{};
+    l3_reset.is_lifecycle_event = true;
+    l3_reset.lifecycle_action = LifecycleAction::ResetChannelState;
+    l3_reset.msg_source = MessageSource::RefreshSnapshot;
+    l3_reset.logical_channel_idx = l3_ch;
+    l3_reset.msg_type = kMsgTypeRefreshComplete;
+    biz.processEvent(l3_reset);
+
+    LME_ASSERT(biz.marketState().findInstrumentState(101) != nullptr);
+    LME_ASSERT(biz.marketState().findInstrumentState(101)->has_instrument_override_312);
+    LME_ASSERT(biz.marketState().findInstrumentState(101)->source_channel_idx == l2_ch);
+    LME_ASSERT(biz.findIndicativeOpen(101) != nullptr && biz.findIndicativeOpen(101)->active);
+
+    // 5. 327 on L2 clears L2 book and MUST NOT fire L3 on_order_book_clear callback!
+    biz.processEvent(makeSequencedMsgEvent(l2_ch, 112, MessageSource::Realtime, 5,
+                     buildOrderBookClearMsg(101, 3000ULL)));
+    LME_ASSERT(biz.findL2Book(101)->bid_depth == 0);
+    LME_ASSERT(l3_book_clear_cb_count == 1);
+}
+
 } // namespace
 
 int main() {
     test312Overrides311AndSnapshotOrderAndPauseVsHalt();
+    testL3ChannelStateOwnershipIsolationAnd311MemoryOnly();
     return 0;
 }

@@ -5,6 +5,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <string_view>
 #include <system_error>
 
@@ -180,6 +181,16 @@ public:
         }
     }
 
+    void putPriceU64_1e6(uint64_t v) noexcept {
+        if (!isNullUint64(v)) {
+            putUint64Raw(v);
+        }
+    }
+
+    void putMsgSource(MessageSource src) noexcept {
+        putChar(src == MessageSource::RefreshSnapshot ? '1' : '0');
+    }
+
     void putOptU64(uint64_t v) noexcept {
         if (!isNullUint64(v)) {
             putUint64Raw(v);
@@ -201,6 +212,12 @@ public:
     void putOptU8(uint8_t v) noexcept {
         if (!isNullUint8(v)) {
             putUint64Raw(v);
+        }
+    }
+
+    void putOptI32(int32_t v) noexcept {
+        if (!isNullInt32(v)) {
+            putInt64Raw(static_cast<int64_t>(v));
         }
     }
 
@@ -266,7 +283,7 @@ void putStrategyLegs(RowBuilder& rb, const StrategyLegDef* legs, size_t count) n
     }
 }
 
-constexpr bool isRefDataStream(PersistStream stream) noexcept {
+constexpr bool isStateDedupStream(PersistStream stream) noexcept {
     switch (stream) {
         case PersistStream::ContractDef:
         case PersistStream::OutrightDef:
@@ -274,66 +291,201 @@ constexpr bool isRefDataStream(PersistStream stream) noexcept {
         case PersistStream::PriceLimits:
         case PersistStream::InstrumentDef:
         case PersistStream::TradableInstrumentDef:
+        case PersistStream::FuturesIntradayStats:
+        case PersistStream::PrmRefPrices:
+        case PersistStream::PrmDailySummaryPositions:
+        case PersistStream::PrmDailySummaryWarrants:
             return true;
         default:
             return false;
     }
 }
 
-// Extracts the primary key and canonical business payload (everything after ch_id,channel_name,pkt_send_time,)
-// from a formatted reference-data CSV data row for intraday primary-key deduplication.
-bool extractRefDataKeyAndPayload(PersistStream stream,
-                                 std::string_view raw_line,
-                                 std::string_view& out_pk,
-                                 std::string_view& out_payload) noexcept {
+size_t splitCsvColumnsView(std::string_view line,
+                           std::string_view* cols,
+                           size_t* col_offsets,
+                           size_t max_cols) noexcept {
+    size_t count = 0;
+    size_t start = 0;
+    for (size_t i = 0; i <= line.size() && count < max_cols; ++i) {
+        if (i == line.size() || line[i] == ',') {
+            col_offsets[count] = start;
+            cols[count] = line.substr(start, i - start);
+            ++count;
+            start = i + 1u;
+        }
+    }
+    return count;
+}
+
+void buildCompositeKey(std::string& out_pk, std::initializer_list<std::string_view> parts) {
+    size_t total = 0;
+    for (const auto& p : parts) {
+        total += p.size() + 1u;
+    }
+    out_pk.clear();
+    out_pk.reserve(total);
+    bool first = true;
+    for (const auto& p : parts) {
+        if (!first) {
+            out_pk.push_back('|');
+        }
+        first = false;
+        out_pk.append(p.data(), p.size());
+    }
+}
+
+// Extracts the primary key and canonical business payload (excluding packet/event timestamps, channel prefix,
+// and msg_source) from a formatted state-like or reference-data CSV data row for intraday deduplication.
+bool extractStateKeyAndPayload(PersistStream stream,
+                               std::string_view raw_line,
+                               std::string& out_pk,
+                               std::string_view& out_payload) {
     while (!raw_line.empty() && (raw_line.back() == '\n' || raw_line.back() == '\r')) {
         raw_line.remove_suffix(1);
     }
-    const size_t c1 = raw_line.find(',');
-    if (c1 == std::string_view::npos) return false;
-    const size_t c2 = raw_line.find(',', c1 + 1u);
-    if (c2 == std::string_view::npos) return false;
-    const size_t c3 = raw_line.find(',', c2 + 1u);
-    if (c3 == std::string_view::npos) return false;
 
-    out_payload = raw_line.substr(c3 + 1u);
+    // Original 6 reference-data streams (6..11): untouched extraction logic.
+    if (stream >= PersistStream::ContractDef && stream <= PersistStream::TradableInstrumentDef) {
+        const size_t c1 = raw_line.find(',');
+        if (c1 == std::string_view::npos) return false;
+        const size_t c2 = raw_line.find(',', c1 + 1u);
+        if (c2 == std::string_view::npos) return false;
+        const size_t c3 = raw_line.find(',', c2 + 1u);
+        if (c3 == std::string_view::npos) return false;
 
-    const bool pk_is_second_biz_col =
-        (stream == PersistStream::ContractDef ||
-         stream == PersistStream::OutrightDef ||
-         stream == PersistStream::StrategyDef);
+        out_payload = raw_line.substr(c3 + 1u);
 
-    if (!pk_is_second_biz_col) {
-        const size_t end0 = out_payload.find(',');
-        out_pk = (end0 == std::string_view::npos) ? out_payload : out_payload.substr(0, end0);
-    } else {
-        const size_t p1 = out_payload.find(',');
-        if (p1 == std::string_view::npos) return false;
-        const size_t p2 = out_payload.find(',', p1 + 1u);
-        out_pk = (p2 == std::string_view::npos)
-                     ? out_payload.substr(p1 + 1u)
-                     : out_payload.substr(p1 + 1u, p2 - (p1 + 1u));
+        const bool pk_is_second_biz_col =
+            (stream == PersistStream::ContractDef ||
+             stream == PersistStream::OutrightDef ||
+             stream == PersistStream::StrategyDef);
+
+        std::string_view pk_sv;
+        if (!pk_is_second_biz_col) {
+            const size_t end0 = out_payload.find(',');
+            pk_sv = (end0 == std::string_view::npos) ? out_payload : out_payload.substr(0, end0);
+        } else {
+            const size_t p1 = out_payload.find(',');
+            if (p1 == std::string_view::npos) return false;
+            const size_t p2 = out_payload.find(',', p1 + 1u);
+            pk_sv = (p2 == std::string_view::npos)
+                        ? out_payload.substr(p1 + 1u)
+                        : out_payload.substr(p1 + 1u, p2 - (p1 + 1u));
+        }
+        if (pk_sv.empty()) {
+            return false;
+        }
+        out_pk.assign(pk_sv.data(), pk_sv.size());
+        return true;
     }
-    return !out_pk.empty();
+
+    std::string_view cols[42];
+    size_t col_offsets[42];
+    const size_t n = splitCsvColumnsView(raw_line, cols, col_offsets, 42);
+
+    switch (stream) {
+        case PersistStream::FuturesIntradayStats: {
+            if (n != 10 || cols[3] != "352" || cols[6].empty()) {
+                return false;
+            }
+            out_payload = raw_line.substr(col_offsets[5]);
+            buildCompositeKey(out_pk, {cols[3], cols[6]});
+            return true;
+        }
+
+        case PersistStream::PrmRefPrices: {
+            if (n != 40) {
+                return false;
+            }
+            out_payload = raw_line.substr(col_offsets[6]);
+            const std::string_view mt = cols[4];
+            if (mt == "401") {
+                buildCompositeKey(out_pk, {mt, cols[6], cols[7], cols[8], cols[9], cols[11], cols[12], cols[16]});
+                return true;
+            }
+            if (mt == "402") {
+                buildCompositeKey(out_pk, {mt, cols[6], cols[12], cols[9], cols[16], cols[23], cols[25]});
+                return true;
+            }
+            if (mt == "403") {
+                buildCompositeKey(out_pk, {mt, cols[6], cols[7], cols[10], cols[15], cols[17], cols[18]});
+                return true;
+            }
+            if (mt == "404") {
+                buildCompositeKey(out_pk, {mt, cols[6], cols[13], cols[14], cols[27], cols[28], cols[29], cols[30]});
+                return true;
+            }
+            if (mt == "405") {
+                buildCompositeKey(out_pk, {mt, cols[6], cols[7], cols[35], cols[36], cols[39], cols[16]});
+                return true;
+            }
+            return false;
+        }
+
+        case PersistStream::PrmDailySummaryPositions: {
+            if (n != 25) {
+                return false;
+            }
+            out_payload = raw_line.substr(col_offsets[5]);
+            const std::string_view mt = cols[3];
+            if (mt == "420") {
+                buildCompositeKey(out_pk, {mt, cols[5], cols[7], cols[10]});
+                return true;
+            }
+            if (mt == "421") {
+                buildCompositeKey(out_pk, {mt, cols[5], cols[12]});
+                return true;
+            }
+            if (mt == "422") {
+                buildCompositeKey(out_pk, {mt, cols[5], cols[11]});
+                return true;
+            }
+            if (mt == "423") {
+                buildCompositeKey(out_pk, {mt, cols[5], cols[8], cols[11]});
+                return true;
+            }
+            if (mt == "424") {
+                buildCompositeKey(out_pk, {mt, cols[5], cols[6], cols[9], cols[10]});
+                return true;
+            }
+            return false;
+        }
+
+        case PersistStream::PrmDailySummaryWarrants: {
+            if (n != 12 || cols[3] != "426") {
+                return false;
+            }
+            out_payload = raw_line.substr(col_offsets[5]);
+            buildCompositeKey(out_pk, {cols[3], cols[5], cols[6], cols[7], cols[8], cols[9], cols[10]});
+            return true;
+        }
+
+        default:
+            return false;
+    }
 }
 
-void seedRefDataDedupFromExistingFile(PersistStream stream,
-                                      const std::filesystem::path& file_path,
-                                      std::unordered_map<std::string, std::string>& dedup_map) noexcept {
-    std::ifstream ifs(file_path);
-    if (!ifs) {
-        return;
-    }
-    std::string line;
-    if (!std::getline(ifs, line)) {
-        return; // Skip header row
-    }
-    while (std::getline(ifs, line)) {
-        std::string_view pk_sv;
-        std::string_view payload_sv;
-        if (extractRefDataKeyAndPayload(stream, line, pk_sv, payload_sv)) {
-            dedup_map[std::string(pk_sv)] = std::string(payload_sv);
+void seedStateDedupFromExistingFile(PersistStream stream,
+                                    const std::filesystem::path& file_path,
+                                    std::unordered_map<std::string, std::string>& dedup_map) noexcept {
+    try {
+        std::ifstream ifs(file_path);
+        if (!ifs) {
+            return;
         }
+        std::string line;
+        if (!std::getline(ifs, line)) {
+            return; // Skip header row
+        }
+        std::string pk;
+        while (std::getline(ifs, line)) {
+            std::string_view payload_sv;
+            if (extractStateKeyAndPayload(stream, line, pk, payload_sv)) {
+                dedup_map[pk] = std::string(payload_sv);
+            }
+        }
+    } catch (...) {
     }
 }
 
@@ -462,6 +614,83 @@ BusinessCallbacks FileMarketDataSink::makeCallbacks() {
             onTradableInstrumentDef(ch, r);
         };
     }
+    if (persistence_cfg_.futures_l3_order_by_order) {
+        cb.on_order_add = [this](LogicalChannelIndex ch, MessageSource src, const OrderAddAmendMsg& m) {
+            onOrderAdd(ch, src, m);
+        };
+        cb.on_order_amend = [this](LogicalChannelIndex ch, MessageSource src, const OrderAddAmendMsg& m) {
+            onOrderAmend(ch, src, m);
+        };
+        cb.on_order_cancel = [this](LogicalChannelIndex ch, MessageSource src, const OrderCancelMsg& m) {
+            onOrderCancel(ch, src, m);
+        };
+        cb.on_order_executed = [this](LogicalChannelIndex ch, MessageSource src, const OrderExecutedMsg& m) {
+            onOrderExecuted(ch, src, m);
+        };
+        cb.on_order_book_clear = [this](LogicalChannelIndex ch, MessageSource src, const OrderBookClearMsg& m) {
+            onOrderBookClear(ch, src, m);
+        };
+    }
+    if (persistence_cfg_.futures_intraday_stats) {
+        cb.on_intraday_stats = [this](LogicalChannelIndex ch, MessageSource src, const TradeStatsIntradayMsg& m) {
+            onIntradayStats(ch, src, m);
+        };
+    }
+    if (persistence_cfg_.ior_status_orders_trade) {
+        cb.on_product_state = [this](LogicalChannelIndex ch, MessageSource src, const MarketStateProductMsg& m) {
+            onProductState(ch, src, m);
+        };
+        cb.on_market_data_order = [this](LogicalChannelIndex ch, MessageSource src, const MarketDataOrderRecord& r) {
+            onMarketDataOrder(ch, src, r);
+        };
+        cb.on_indicative_trade_price = [this](LogicalChannelIndex ch, MessageSource src, const IndicativeTradePriceMsg& m) {
+            onIndicativeTradePrice(ch, src, m);
+        };
+    }
+    if (persistence_cfg_.prm_ref_prices) {
+        cb.on_reference_price = [this](LogicalChannelIndex ch, MessageSource src, uint64_t ts, const ReferencePriceMsg& m) {
+            onReferencePrice(ch, src, ts, m);
+        };
+        cb.on_reference_forward_curve_price =
+            [this](LogicalChannelIndex ch, MessageSource src, uint64_t ts, const ReferenceForwardCurvePriceMsg& m) {
+                onReferenceForwardCurvePrice(ch, src, ts, m);
+            };
+        cb.on_reference_fx_rate = [this](LogicalChannelIndex ch, MessageSource src, uint64_t ts, const ReferenceFxRateMsg& m) {
+            onReferenceFxRate(ch, src, ts, m);
+        };
+        cb.on_reference_volatility_price =
+            [this](LogicalChannelIndex ch, MessageSource src, uint64_t ts, const ReferenceVolatilityPriceMsg& m) {
+                onReferenceVolatilityPrice(ch, src, ts, m);
+            };
+        cb.on_reference_auction_price =
+            [this](LogicalChannelIndex ch, MessageSource src, uint64_t ts, const ReferenceAuctionPriceMsg& m) {
+                onReferenceAuctionPrice(ch, src, ts, m);
+            };
+    }
+    if (persistence_cfg_.prm_daily_summary_positions) {
+        cb.on_open_interest = [this](LogicalChannelIndex ch, MessageSource src, uint64_t ts, const OpenInterestMsg& m) {
+            onOpenInterest(ch, src, ts, m);
+        };
+        cb.on_open_interest_band =
+            [this](LogicalChannelIndex ch, MessageSource src, uint64_t ts, const OpenInterestBandMsg& m) {
+                onOpenInterestBand(ch, src, ts, m);
+            };
+        cb.on_position_band = [this](LogicalChannelIndex ch, MessageSource src, uint64_t ts, const PositionBandMsg& m) {
+            onPositionBand(ch, src, ts, m);
+        };
+        cb.on_warrant_band = [this](LogicalChannelIndex ch, MessageSource src, uint64_t ts, const WarrantBandMsg& m) {
+            onWarrantBand(ch, src, ts, m);
+        };
+        cb.on_trading_volume = [this](LogicalChannelIndex ch, MessageSource src, uint64_t ts, const TradingVolumeMsg& m) {
+            onTradingVolume(ch, src, ts, m);
+        };
+    }
+    if (persistence_cfg_.prm_daily_summary_warrants) {
+        cb.on_warehouse_stock_movement =
+            [this](LogicalChannelIndex ch, MessageSource src, uint64_t ts, const WarehouseStockMovementMsg& m) {
+                onWarehouseStockMovement(ch, src, ts, m);
+            };
+    }
     return cb;
 }
 
@@ -497,8 +726,14 @@ const char* FileMarketDataSink::fileNameForStream(PersistStream stream) noexcept
         case PersistStream::OutrightDef:           return "OutrightDefinition.csv";
         case PersistStream::StrategyDef:           return "StrategyDefinition.csv";
         case PersistStream::PriceLimits:           return "PriceLimits.csv";
-        case PersistStream::InstrumentDef:         return "InstrumentDefinition.csv";
-        case PersistStream::TradableInstrumentDef: return "TradableInstrumentDefinition.csv";
+        case PersistStream::InstrumentDef:            return "InstrumentDefinition.csv";
+        case PersistStream::TradableInstrumentDef:    return "TradableInstrumentDefinition.csv";
+        case PersistStream::FuturesL3OrderByOrder:    return "FuturesL3OrderByOrder.csv";
+        case PersistStream::FuturesIntradayStats:     return "FuturesIntradayStats.csv";
+        case PersistStream::IorStatusOrdersTrade:     return "IorStatusOrdersTrade.csv";
+        case PersistStream::PrmRefPrices:             return "PrmRefPrices.csv";
+        case PersistStream::PrmDailySummaryPositions: return "PrmDailySummaryPositions.csv";
+        case PersistStream::PrmDailySummaryWarrants:  return "PrmDailySummaryWarrants.csv";
     }
     return "Unknown.csv";
 }
@@ -570,21 +805,76 @@ const std::string& FileMarketDataSink::headerForStream(PersistStream stream) {
         "trade_at_reference,price_code,prompt_date_label,prompt_type,"
         "option_strike_relative_position,strategy_type_code,strategy_leg_count,legs";
 
+    static const std::string kFuturesL3OrderByOrderHeader =
+        "ch_id,channel_name,time_of_event,msg_type,msg_source,trading_venue,"
+        "tradable_instrument_id,t1,t2,t3,order_id,buy_sell,price_1e6,volume,"
+        "order_book_position,match_id,trade_cancel_flag,sub_type_of_trade,strategy_leg_count,legs";
+
+    static const std::string kFuturesIntradayStatsHeader =
+        "ch_id,channel_name,time_of_event,msg_type,msg_source,trading_venue,"
+        "tradable_instrument_id,open_price_1e6,trade_high_1e6,trade_low_1e6";
+
+    static const std::string kIorStatusOrdersTradeHeader =
+        "ch_id,channel_name,time_of_event,msg_type,msg_source,trading_venue,"
+        "product_code,ring_session,tradable_instrument_id,trading_state,cancellation_reason,"
+        "buy_sell,price_1e6,volume,indicative_price_type,indicative_trade_price_1e6,"
+        "strategy_leg_count,legs";
+
+    static const std::string kPrmRefPricesHeader =
+        "ch_id,channel_name,pkt_send_time,time_of_event,msg_type,msg_source,"
+        "business_date,category,price_type,price_status,fx_type,instrument_id,"
+        "product_code,contract_code,expiry_date,maturity_date,currency_code,"
+        "base_currency_code,target_currency_code,bid_1e6,price_1e6,ask_1e6,"
+        "conversion_rate_1e6,prompt_date_1,prompt_date_label_1,prompt_date_2,"
+        "prompt_date_label_2,surface_domain,delta_1e6,strike_price_1e6,atm,"
+        "call_volatility_1e6,put_volatility_1e6,call_premium_1e6,put_premium_1e6,"
+        "commodity,session,bid_volume,ask_volume,auction_price_type";
+
+    static const std::string kPrmDailySummaryPositionsHeader =
+        "ch_id,channel_name,pkt_send_time,msg_type,msg_source,business_date,"
+        "trade_date,oi_type,warrant_band_type,calculation_type,instrument_id,"
+        "product_code,contract_code,contract_type,currency_code,volume,"
+        "unreported_warrants_1e6,date_band_count,date_bands,"
+        "long_position_band_count,long_bands,short_position_band_count,short_bands,"
+        "warrant_band_count,warrant_bands";
+
+    static const std::string kPrmDailySummaryWarrantsHeader =
+        "ch_id,channel_name,pkt_send_time,msg_type,msg_source,report_date,"
+        "report_level,product_code,location,grade_code,stock_status,stock_quantity";
+
     switch (stream) {
-        case PersistStream::TopOfBook:             return kTopOfBookHeader;
-        case PersistStream::AggBook:               return kAggBookHeader;
-        case PersistStream::MarketDataTrade:       return kTradeHeader;
-        case PersistStream::InstrumentState:       return kInstrumentStateHeader;
-        case PersistStream::IndicativeOpen:        return kIndicativeOpenHeader;
-        case PersistStream::EodStats:              return kEodStatsHeader;
-        case PersistStream::ContractDef:           return kContractDefHeader;
-        case PersistStream::OutrightDef:           return kOutrightDefHeader;
-        case PersistStream::StrategyDef:           return kStrategyDefHeader;
-        case PersistStream::PriceLimits:           return kPriceLimitsHeader;
-        case PersistStream::InstrumentDef:         return kInstrumentDefHeader;
-        case PersistStream::TradableInstrumentDef: return kTradableInstrumentDefHeader;
+        case PersistStream::TopOfBook:                return kTopOfBookHeader;
+        case PersistStream::AggBook:                  return kAggBookHeader;
+        case PersistStream::MarketDataTrade:          return kTradeHeader;
+        case PersistStream::InstrumentState:          return kInstrumentStateHeader;
+        case PersistStream::IndicativeOpen:           return kIndicativeOpenHeader;
+        case PersistStream::EodStats:                 return kEodStatsHeader;
+        case PersistStream::ContractDef:              return kContractDefHeader;
+        case PersistStream::OutrightDef:              return kOutrightDefHeader;
+        case PersistStream::StrategyDef:              return kStrategyDefHeader;
+        case PersistStream::PriceLimits:              return kPriceLimitsHeader;
+        case PersistStream::InstrumentDef:            return kInstrumentDefHeader;
+        case PersistStream::TradableInstrumentDef:    return kTradableInstrumentDefHeader;
+        case PersistStream::FuturesL3OrderByOrder:    return kFuturesL3OrderByOrderHeader;
+        case PersistStream::FuturesIntradayStats:     return kFuturesIntradayStatsHeader;
+        case PersistStream::IorStatusOrdersTrade:     return kIorStatusOrdersTradeHeader;
+        case PersistStream::PrmRefPrices:             return kPrmRefPricesHeader;
+        case PersistStream::PrmDailySummaryPositions: return kPrmDailySummaryPositionsHeader;
+        case PersistStream::PrmDailySummaryWarrants:  return kPrmDailySummaryWarrantsHeader;
     }
     return kTopOfBookHeader;
+}
+
+void FileMarketDataSink::putChannelPrefix(void* rb_ptr, LogicalChannelIndex ch_idx) const noexcept {
+    RowBuilder& rb = *static_cast<RowBuilder*>(rb_ptr);
+    if (ch_idx < channel_labels_.size()) {
+        rb.putUint64Raw(channel_labels_[ch_idx].ch_id);
+        rb.comma();
+        rb.putCleanString(channel_labels_[ch_idx].name);
+    } else {
+        rb.putUint64Raw(0);
+        rb.comma();
+    }
 }
 
 void FileMarketDataSink::enqueueRecord(const PersistedRecord& rec) noexcept {
@@ -1080,6 +1370,817 @@ void FileMarketDataSink::onTradableInstrumentDef(LogicalChannelIndex ch_idx,
     enqueueRecord(rec);
 }
 
+namespace {
+
+struct PrmRefPriceRowView {
+    uint64_t      pkt_send_time_ns = kNullUint64;
+    uint64_t      time_of_event = kNullUint64;
+    uint16_t      msg_type = 0;
+    MessageSource msg_source = MessageSource::Realtime;
+    uint32_t      business_date = kNullUint32;
+    char          category = ' ';
+    const char*   price_type = nullptr;
+    size_t        price_type_cap = 0;
+    const char*   price_status = nullptr;
+    size_t        price_status_cap = 0;
+    const char*   fx_type = nullptr;
+    size_t        fx_type_cap = 0;
+    uint64_t      instrument_id = kNullUint64;
+    const char*   product_code = nullptr;
+    size_t        product_code_cap = 0;
+    const char*   contract_code = nullptr;
+    size_t        contract_code_cap = 0;
+    uint32_t      expiry_date = kNullUint32;
+    uint32_t      maturity_date = kNullUint32;
+    const char*   currency_code = nullptr;
+    size_t        currency_code_cap = 0;
+    const char*   base_currency_code = nullptr;
+    size_t        base_currency_code_cap = 0;
+    const char*   target_currency_code = nullptr;
+    size_t        target_currency_code_cap = 0;
+    int64_t       bid_1e6 = kNullInt64;
+    int64_t       price_i64_1e6 = kNullInt64;
+    bool          use_u64_price = false;
+    uint64_t      price_u64_1e6 = kNullUint64;
+    int64_t       ask_1e6 = kNullInt64;
+    int64_t       conversion_rate_1e6 = kNullInt64;
+    uint32_t      prompt_date_1 = kNullUint32;
+    const char*   prompt_date_label_1 = nullptr;
+    size_t        prompt_date_label_1_cap = 0;
+    uint32_t      prompt_date_2 = kNullUint32;
+    const char*   prompt_date_label_2 = nullptr;
+    size_t        prompt_date_label_2_cap = 0;
+    char          surface_domain = ' ';
+    int64_t       delta_1e6 = kNullInt64;
+    int64_t       strike_price_1e6 = kNullInt64;
+    uint8_t       atm = kNullUint8;
+    int64_t       call_volatility_1e6 = kNullInt64;
+    int64_t       put_volatility_1e6 = kNullInt64;
+    int64_t       call_premium_1e6 = kNullInt64;
+    int64_t       put_premium_1e6 = kNullInt64;
+    const char*   commodity = nullptr;
+    size_t        commodity_cap = 0;
+    const char*   session = nullptr;
+    size_t        session_cap = 0;
+    uint16_t      bid_volume = kNullUint16;
+    uint16_t      ask_volume = kNullUint16;
+    char          auction_price_type = ' ';
+};
+
+void appendPrmRefPriceCols(RowBuilder& rb, const PrmRefPriceRowView& v) noexcept {
+    rb.comma(); rb.putOptU64(v.pkt_send_time_ns);
+    rb.comma(); rb.putOptU64(v.time_of_event);
+    rb.comma(); rb.putUint64Raw(v.msg_type);
+    rb.comma(); rb.putMsgSource(v.msg_source);
+    rb.comma(); rb.putOptU32(v.business_date);
+    rb.comma(); rb.putOptChar(v.category);
+    rb.comma(); if (v.price_type) rb.putStrSpacesToUnderscore(v.price_type, v.price_type_cap);
+    rb.comma(); if (v.price_status) rb.putStrSpacesToUnderscore(v.price_status, v.price_status_cap);
+    rb.comma(); if (v.fx_type) rb.putCleanStr(v.fx_type, v.fx_type_cap);
+    rb.comma(); rb.putOptU64(v.instrument_id);
+    rb.comma(); if (v.product_code) rb.putCleanStr(v.product_code, v.product_code_cap);
+    rb.comma(); if (v.contract_code) rb.putCleanStr(v.contract_code, v.contract_code_cap);
+    rb.comma(); rb.putOptU32(v.expiry_date);
+    rb.comma(); rb.putOptU32(v.maturity_date);
+    rb.comma(); if (v.currency_code) rb.putCleanStr(v.currency_code, v.currency_code_cap);
+    rb.comma(); if (v.base_currency_code) rb.putCleanStr(v.base_currency_code, v.base_currency_code_cap);
+    rb.comma(); if (v.target_currency_code) rb.putCleanStr(v.target_currency_code, v.target_currency_code_cap);
+    rb.comma(); rb.putPrice1e6(v.bid_1e6);
+    rb.comma();
+    if (v.use_u64_price) {
+        rb.putPriceU64_1e6(v.price_u64_1e6);
+    } else {
+        rb.putPrice1e6(v.price_i64_1e6);
+    }
+    rb.comma(); rb.putPrice1e6(v.ask_1e6);
+    rb.comma(); rb.putPrice1e6(v.conversion_rate_1e6);
+    rb.comma(); rb.putOptU32(v.prompt_date_1);
+    rb.comma(); if (v.prompt_date_label_1) rb.putCleanStr(v.prompt_date_label_1, v.prompt_date_label_1_cap);
+    rb.comma(); rb.putOptU32(v.prompt_date_2);
+    rb.comma(); if (v.prompt_date_label_2) rb.putCleanStr(v.prompt_date_label_2, v.prompt_date_label_2_cap);
+    rb.comma(); rb.putOptChar(v.surface_domain);
+    rb.comma(); rb.putPrice1e6(v.delta_1e6);
+    rb.comma(); rb.putPrice1e6(v.strike_price_1e6);
+    rb.comma(); rb.putOptU8(v.atm);
+    rb.comma(); rb.putPrice1e6(v.call_volatility_1e6);
+    rb.comma(); rb.putPrice1e6(v.put_volatility_1e6);
+    rb.comma(); rb.putPrice1e6(v.call_premium_1e6);
+    rb.comma(); rb.putPrice1e6(v.put_premium_1e6);
+    rb.comma(); if (v.commodity) rb.putCleanStr(v.commodity, v.commodity_cap);
+    rb.comma(); if (v.session) rb.putCleanStr(v.session, v.session_cap);
+    rb.comma(); rb.putOptU16(v.bid_volume);
+    rb.comma(); rb.putOptU16(v.ask_volume);
+    rb.comma(); rb.putOptChar(v.auction_price_type);
+}
+
+void putPositionBandGroups(RowBuilder& rb, const std::vector<PositionBandGroup>& groups) noexcept {
+    for (size_t i = 0; i < groups.size(); ++i) {
+        if (i > 0) {
+            rb.putChar(';');
+        }
+        const PositionBandGroup& grp = groups[i];
+        rb.putPrice1e6(grp.lower_value);
+        rb.putChar(':');
+        rb.putPrice1e6(grp.upper_value);
+        rb.putChar(':');
+        rb.putOptU32(grp.prompt_date_count);
+        rb.putChar(':');
+        for (size_t k = 0; k < grp.prompts.size(); ++k) {
+            if (k > 0) {
+                rb.putChar('|');
+            }
+            const PositionPromptEntry& pe = grp.prompts[k];
+            rb.putCleanStr(pe.prompt_date_label, sizeof(pe.prompt_date_label));
+            rb.putChar('~');
+            rb.putOptU32(pe.expiry_date);
+            rb.putChar('~');
+            rb.putOptU32(pe.participant_count);
+        }
+    }
+}
+
+} // namespace
+
+void FileMarketDataSink::onOrderAdd(LogicalChannelIndex ch_idx,
+                                    MessageSource src,
+                                    const OrderAddAmendMsg& m) noexcept {
+    if (!persistence_cfg_.enabled || !persistence_cfg_.futures_l3_order_by_order) {
+        return;
+    }
+    PersistedRecord rec{};
+    rec.event_time_ns = m.time_of_event;
+    rec.stream = PersistStream::FuturesL3OrderByOrder;
+
+    RowBuilder rb(rec.line, sizeof(rec.line));
+    putChannelPrefix(&rb, ch_idx);
+    rb.comma(); rb.putOptU64(m.time_of_event);
+    rb.comma(); rb.putUint64Raw(kMsgTypeOrderAdd);
+    rb.comma(); rb.putMsgSource(src);
+    rb.comma(); rb.putCleanStr(m.trading_venue, sizeof(m.trading_venue));
+    rb.comma(); rb.putOptU64(m.tradable_instrument_id);
+    rb.comma(); rb.putOptU64(m.t1);
+    rb.comma(); rb.putOptU64(m.t2);
+    rb.comma(); rb.putOptU64(m.t3);
+    rb.comma(); rb.putOptU64(m.order_id);
+    rb.comma(); rb.putOptChar(m.buy_sell);
+    rb.comma(); rb.putPrice1e6(m.price);
+    rb.comma(); rb.putOptU32(m.volume);
+    rb.comma(); rb.putOptU32(m.order_book_position);
+    rb.putRaw(",,,,,", 5);
+    rec.len = rb.finishWithNewline();
+    enqueueRecord(rec);
+}
+
+void FileMarketDataSink::onOrderAmend(LogicalChannelIndex ch_idx,
+                                      MessageSource src,
+                                      const OrderAddAmendMsg& m) noexcept {
+    if (!persistence_cfg_.enabled || !persistence_cfg_.futures_l3_order_by_order) {
+        return;
+    }
+    PersistedRecord rec{};
+    rec.event_time_ns = m.time_of_event;
+    rec.stream = PersistStream::FuturesL3OrderByOrder;
+
+    RowBuilder rb(rec.line, sizeof(rec.line));
+    putChannelPrefix(&rb, ch_idx);
+    rb.comma(); rb.putOptU64(m.time_of_event);
+    rb.comma(); rb.putUint64Raw(kMsgTypeOrderAmend);
+    rb.comma(); rb.putMsgSource(src);
+    rb.comma(); rb.putCleanStr(m.trading_venue, sizeof(m.trading_venue));
+    rb.comma(); rb.putOptU64(m.tradable_instrument_id);
+    rb.comma(); rb.putOptU64(m.t1);
+    rb.comma(); rb.putOptU64(m.t2);
+    rb.comma(); rb.putOptU64(m.t3);
+    rb.comma(); rb.putOptU64(m.order_id);
+    rb.comma(); rb.putOptChar(m.buy_sell);
+    rb.comma(); rb.putPrice1e6(m.price);
+    rb.comma(); rb.putOptU32(m.volume);
+    rb.comma(); rb.putOptU32(m.order_book_position);
+    rb.putRaw(",,,,,", 5);
+    rec.len = rb.finishWithNewline();
+    enqueueRecord(rec);
+}
+
+void FileMarketDataSink::onOrderCancel(LogicalChannelIndex ch_idx,
+                                       MessageSource src,
+                                       const OrderCancelMsg& m) noexcept {
+    if (!persistence_cfg_.enabled || !persistence_cfg_.futures_l3_order_by_order) {
+        return;
+    }
+    PersistedRecord rec{};
+    rec.event_time_ns = m.time_of_event;
+    rec.stream = PersistStream::FuturesL3OrderByOrder;
+
+    RowBuilder rb(rec.line, sizeof(rec.line));
+    putChannelPrefix(&rb, ch_idx);
+    rb.comma(); rb.putOptU64(m.time_of_event);
+    rb.comma(); rb.putUint64Raw(kMsgTypeOrderCancel);
+    rb.comma(); rb.putMsgSource(src);
+    rb.comma(); rb.putCleanStr(m.trading_venue, sizeof(m.trading_venue));
+    rb.comma(); rb.putOptU64(m.tradable_instrument_id);
+    rb.comma(); rb.putOptU64(m.t1);
+    rb.comma(); rb.putOptU64(m.t2);
+    rb.comma(); rb.putOptU64(m.t3);
+    rb.comma(); rb.putOptU64(m.order_id);
+    rb.comma(); rb.putOptChar(m.buy_sell);
+    rb.putRaw(",,,,,,,,", 8);
+    rec.len = rb.finishWithNewline();
+    enqueueRecord(rec);
+}
+
+void FileMarketDataSink::onOrderExecuted(LogicalChannelIndex ch_idx,
+                                         MessageSource src,
+                                         const OrderExecutedMsg& m) noexcept {
+    if (!persistence_cfg_.enabled || !persistence_cfg_.futures_l3_order_by_order) {
+        return;
+    }
+    PersistedRecord rec{};
+    rec.event_time_ns = m.time_of_event;
+    rec.stream = PersistStream::FuturesL3OrderByOrder;
+
+    RowBuilder rb(rec.line, sizeof(rec.line));
+    putChannelPrefix(&rb, ch_idx);
+    rb.comma(); rb.putOptU64(m.time_of_event);
+    rb.comma(); rb.putUint64Raw(kMsgTypeOrderExecuted);
+    rb.comma(); rb.putMsgSource(src);
+    rb.comma(); rb.putCleanStr(m.trading_venue, sizeof(m.trading_venue));
+    rb.comma(); rb.putOptU64(m.tradable_instrument_id);
+    rb.putRaw(",,,", 3);
+    rb.comma(); rb.putOptU64(m.order_id);
+    rb.comma(); rb.putOptChar(m.trade_buy_sell);
+    rb.comma(); rb.putPrice1e6(m.price);
+    rb.comma(); rb.putOptU32(m.volume);
+    rb.comma();
+    rb.comma(); rb.putOptU64(m.match_id);
+    rb.comma(); rb.putOptU8(m.trade_cancel_flag);
+    rb.comma(); rb.putOptU8(m.sub_type_of_trade);
+    rb.comma(); rb.putOptU32(m.strategy_leg_count);
+    rb.comma();
+    for (uint32_t i = 0; i < m.strategy_leg_count; ++i) {
+        if (i > 0) {
+            rb.putChar(';');
+        }
+        const OrderExecutedLeg& leg = m.legs[i];
+        rb.putOptU64(leg.leg_tradable_instrument_id);
+        rb.putChar(':');
+        rb.putOptChar(leg.leg_buy_sell);
+        rb.putChar(':');
+        rb.putPrice1e6(leg.leg_price);
+        rb.putChar(':');
+        rb.putOptU32(leg.leg_volume);
+        rb.putChar(':');
+        rb.putOptU64(leg.leg_match_id);
+    }
+    rec.len = rb.finishWithNewline();
+    enqueueRecord(rec);
+}
+
+void FileMarketDataSink::onOrderBookClear(LogicalChannelIndex ch_idx,
+                                          MessageSource src,
+                                          const OrderBookClearMsg& m) noexcept {
+    if (!persistence_cfg_.enabled || !persistence_cfg_.futures_l3_order_by_order) {
+        return;
+    }
+    PersistedRecord rec{};
+    rec.event_time_ns = m.time_of_event;
+    rec.stream = PersistStream::FuturesL3OrderByOrder;
+
+    RowBuilder rb(rec.line, sizeof(rec.line));
+    putChannelPrefix(&rb, ch_idx);
+    rb.comma(); rb.putOptU64(m.time_of_event);
+    rb.comma(); rb.putUint64Raw(kMsgTypeOrderBookClear);
+    rb.comma(); rb.putMsgSource(src);
+    rb.comma(); rb.putCleanStr(m.trading_venue, sizeof(m.trading_venue));
+    rb.comma(); rb.putOptU64(m.tradable_instrument_id);
+    rb.putRaw(",,,,,,,,,,,,,", 13);
+    rec.len = rb.finishWithNewline();
+    enqueueRecord(rec);
+}
+
+void FileMarketDataSink::onIntradayStats(LogicalChannelIndex ch_idx,
+                                         MessageSource src,
+                                         const TradeStatsIntradayMsg& m) noexcept {
+    if (!persistence_cfg_.enabled || !persistence_cfg_.futures_intraday_stats) {
+        return;
+    }
+    PersistedRecord rec{};
+    rec.event_time_ns = m.time_of_event;
+    rec.stream = PersistStream::FuturesIntradayStats;
+
+    RowBuilder rb(rec.line, sizeof(rec.line));
+    putChannelPrefix(&rb, ch_idx);
+    rb.comma(); rb.putOptU64(m.time_of_event);
+    rb.comma(); rb.putUint64Raw(kMsgTypeTradeStatsIntraday);
+    rb.comma(); rb.putMsgSource(src);
+    rb.comma(); rb.putCleanStr(m.trading_venue, sizeof(m.trading_venue));
+    rb.comma(); rb.putOptU64(m.tradable_instrument_id);
+    rb.comma(); rb.putPrice1e6(m.open_price);
+    rb.comma(); rb.putPrice1e6(m.trade_high);
+    rb.comma(); rb.putPrice1e6(m.trade_low);
+    rec.len = rb.finishWithNewline();
+    enqueueRecord(rec);
+}
+
+void FileMarketDataSink::onProductState(LogicalChannelIndex ch_idx,
+                                        MessageSource src,
+                                        const MarketStateProductMsg& m) noexcept {
+    if (!persistence_cfg_.enabled || !persistence_cfg_.ior_status_orders_trade) {
+        return;
+    }
+    PersistedRecord rec{};
+    rec.event_time_ns = m.time_of_event;
+    rec.stream = PersistStream::IorStatusOrdersTrade;
+
+    RowBuilder rb(rec.line, sizeof(rec.line));
+    putChannelPrefix(&rb, ch_idx);
+    rb.comma(); rb.putOptU64(m.time_of_event);
+    rb.comma(); rb.putUint64Raw(kMsgTypeMarketStateProduct);
+    rb.comma(); rb.putMsgSource(src);
+    rb.comma(); rb.putCleanStr(m.trading_venue, sizeof(m.trading_venue));
+    rb.comma(); rb.putCleanStr(m.product_code, sizeof(m.product_code));
+    rb.comma(); rb.putCleanStr(m.ring_session, sizeof(m.ring_session));
+    rb.comma();
+    rb.comma(); rb.putOptU8(m.trading_state);
+    rb.putRaw(",,,,,,,,", 8);
+    rec.len = rb.finishWithNewline();
+    enqueueRecord(rec);
+}
+
+void FileMarketDataSink::onMarketDataOrder(LogicalChannelIndex ch_idx,
+                                           MessageSource src,
+                                           const MarketDataOrderRecord& r) noexcept {
+    if (!persistence_cfg_.enabled || !persistence_cfg_.ior_status_orders_trade) {
+        return;
+    }
+    PersistedRecord rec{};
+    rec.event_time_ns = r.time_of_event;
+    rec.stream = PersistStream::IorStatusOrdersTrade;
+
+    RowBuilder rb(rec.line, sizeof(rec.line));
+    putChannelPrefix(&rb, ch_idx);
+    rb.comma(); rb.putOptU64(r.time_of_event);
+    rb.comma(); rb.putUint64Raw(kMsgTypeMarketDataOrder);
+    rb.comma(); rb.putMsgSource(src);
+    rb.comma(); rb.putCleanStr(r.trading_venue, sizeof(r.trading_venue));
+    rb.comma(); rb.putCleanStr(r.product_code, sizeof(r.product_code));
+    rb.comma(); rb.putCleanStr(r.ring_session, sizeof(r.ring_session));
+    rb.comma(); rb.putOptU64(r.tradable_instrument_id);
+    rb.comma();
+    rb.comma(); rb.putCleanStr(r.cancellation_reason, sizeof(r.cancellation_reason));
+    rb.comma(); rb.putOptChar(r.buy_sell);
+    rb.comma(); rb.putPrice1e6(r.price);
+    rb.comma(); rb.putOptU32(r.volume);
+    rb.putRaw(",,", 2);
+    rb.comma(); rb.putOptU32(r.strategy_leg_count);
+    rb.comma();
+    for (size_t i = 0; i < r.legs.size(); ++i) {
+        if (i > 0) {
+            rb.putChar(';');
+        }
+        const MarketDataOrderLeg& leg = r.legs[i];
+        rb.putOptChar(leg.leg_buy_sell);
+        rb.putChar(':');
+        rb.putPrice1e6(leg.leg_price);
+        rb.putChar(':');
+        rb.putOptU32(leg.leg_volume);
+    }
+    rec.len = rb.finishWithNewline();
+    enqueueRecord(rec);
+}
+
+void FileMarketDataSink::onIndicativeTradePrice(LogicalChannelIndex ch_idx,
+                                                MessageSource src,
+                                                const IndicativeTradePriceMsg& m) noexcept {
+    if (!persistence_cfg_.enabled || !persistence_cfg_.ior_status_orders_trade) {
+        return;
+    }
+    PersistedRecord rec{};
+    rec.event_time_ns = m.time_of_event;
+    rec.stream = PersistStream::IorStatusOrdersTrade;
+
+    RowBuilder rb(rec.line, sizeof(rec.line));
+    putChannelPrefix(&rb, ch_idx);
+    rb.comma(); rb.putOptU64(m.time_of_event);
+    rb.comma(); rb.putUint64Raw(kMsgTypeIndicativeTradePrice);
+    rb.comma(); rb.putMsgSource(src);
+    rb.comma(); rb.putCleanStr(m.trading_venue, sizeof(m.trading_venue));
+    rb.comma();
+    rb.comma(); rb.putCleanStr(m.ring_session, sizeof(m.ring_session));
+    rb.comma(); rb.putOptU64(m.tradable_instrument_id);
+    rb.putRaw(",,,,,", 5);
+    rb.comma(); rb.putOptU8(m.indicative_price_type);
+    rb.comma(); rb.putPrice1e6(m.indicative_trade_price);
+    rb.putRaw(",,", 2);
+    rec.len = rb.finishWithNewline();
+    enqueueRecord(rec);
+}
+
+void FileMarketDataSink::onReferencePrice(LogicalChannelIndex ch_idx,
+                                          MessageSource src,
+                                          uint64_t pkt_send_time_ns,
+                                          const ReferencePriceMsg& m) noexcept {
+    if (!persistence_cfg_.enabled || !persistence_cfg_.prm_ref_prices) {
+        return;
+    }
+    PersistedRecord rec{};
+    rec.event_time_ns = (m.time_of_event != 0 && !isNullUint64(m.time_of_event)) ? m.time_of_event : pkt_send_time_ns;
+    rec.stream = PersistStream::PrmRefPrices;
+
+    PrmRefPriceRowView v{};
+    v.pkt_send_time_ns = pkt_send_time_ns;
+    v.time_of_event    = m.time_of_event;
+    v.msg_type         = kMsgTypeReferencePrice;
+    v.msg_source       = src;
+    v.business_date    = m.business_date;
+    v.category         = m.category;
+    v.price_type       = m.price_type;
+    v.price_type_cap   = sizeof(m.price_type);
+    v.price_status     = m.price_status;
+    v.price_status_cap = sizeof(m.price_status);
+    v.instrument_id    = m.instrument_id;
+    v.product_code     = m.product_code;
+    v.product_code_cap = sizeof(m.product_code);
+    v.currency_code    = m.currency_code;
+    v.currency_code_cap = sizeof(m.currency_code);
+    v.bid_1e6          = m.bid;
+    v.price_i64_1e6    = m.price;
+    v.ask_1e6          = m.ask;
+
+    RowBuilder rb(rec.line, sizeof(rec.line));
+    putChannelPrefix(&rb, ch_idx);
+    appendPrmRefPriceCols(rb, v);
+    rec.len = rb.finishWithNewline();
+    enqueueRecord(rec);
+}
+
+void FileMarketDataSink::onReferenceForwardCurvePrice(LogicalChannelIndex ch_idx,
+                                                      MessageSource src,
+                                                      uint64_t pkt_send_time_ns,
+                                                      const ReferenceForwardCurvePriceMsg& m) noexcept {
+    if (!persistence_cfg_.enabled || !persistence_cfg_.prm_ref_prices) {
+        return;
+    }
+    const uint64_t ev_ts = (m.time_of_event != 0 && !isNullUint64(m.time_of_event)) ? m.time_of_event : pkt_send_time_ns;
+
+    PrmRefPriceRowView v{};
+    v.pkt_send_time_ns  = pkt_send_time_ns;
+    v.time_of_event     = m.time_of_event;
+    v.msg_type          = kMsgTypeReferenceForwardCurvePrice;
+    v.msg_source        = src;
+    v.business_date     = m.business_date;
+    v.product_code      = m.product_code;
+    v.product_code_cap  = sizeof(m.product_code);
+    v.price_status      = m.price_status;
+    v.price_status_cap  = sizeof(m.price_status);
+    v.currency_code     = m.currency_code;
+    v.currency_code_cap = sizeof(m.currency_code);
+
+    for (uint16_t i = 0; i < m.record_count; ++i) {
+        const ForwardCurveRecord& r = m.records[i];
+        v.price_i64_1e6           = r.price;
+        v.prompt_date_1           = r.prompt_date_1;
+        v.prompt_date_label_1     = r.prompt_date_label_1;
+        v.prompt_date_label_1_cap = sizeof(r.prompt_date_label_1);
+        v.prompt_date_2           = r.prompt_date_2;
+        v.prompt_date_label_2     = r.prompt_date_label_2;
+        v.prompt_date_label_2_cap = sizeof(r.prompt_date_label_2);
+
+        PersistedRecord rec{};
+        rec.event_time_ns = ev_ts;
+        rec.stream = PersistStream::PrmRefPrices;
+
+        RowBuilder rb(rec.line, sizeof(rec.line));
+        putChannelPrefix(&rb, ch_idx);
+        appendPrmRefPriceCols(rb, v);
+        rec.len = rb.finishWithNewline();
+        enqueueRecord(rec);
+    }
+}
+
+void FileMarketDataSink::onReferenceFxRate(LogicalChannelIndex ch_idx,
+                                           MessageSource src,
+                                           uint64_t pkt_send_time_ns,
+                                           const ReferenceFxRateMsg& m) noexcept {
+    if (!persistence_cfg_.enabled || !persistence_cfg_.prm_ref_prices) {
+        return;
+    }
+    PersistedRecord rec{};
+    rec.event_time_ns = pkt_send_time_ns;
+    rec.stream = PersistStream::PrmRefPrices;
+
+    PrmRefPriceRowView v{};
+    v.pkt_send_time_ns        = pkt_send_time_ns;
+    v.time_of_event           = kNullUint64;
+    v.msg_type                = kMsgTypeReferenceFxRate;
+    v.msg_source              = src;
+    v.business_date           = m.business_date;
+    v.category                = m.category;
+    v.fx_type                 = m.type;
+    v.fx_type_cap             = sizeof(m.type);
+    v.maturity_date           = m.maturity_date;
+    v.base_currency_code      = m.base_currency_code;
+    v.base_currency_code_cap  = sizeof(m.base_currency_code);
+    v.target_currency_code    = m.target_currency_code;
+    v.target_currency_code_cap = sizeof(m.target_currency_code);
+    v.conversion_rate_1e6     = m.conversion_rate;
+
+    RowBuilder rb(rec.line, sizeof(rec.line));
+    putChannelPrefix(&rb, ch_idx);
+    appendPrmRefPriceCols(rb, v);
+    rec.len = rb.finishWithNewline();
+    enqueueRecord(rec);
+}
+
+void FileMarketDataSink::onReferenceVolatilityPrice(LogicalChannelIndex ch_idx,
+                                                    MessageSource src,
+                                                    uint64_t pkt_send_time_ns,
+                                                    const ReferenceVolatilityPriceMsg& m) noexcept {
+    if (!persistence_cfg_.enabled || !persistence_cfg_.prm_ref_prices) {
+        return;
+    }
+    const uint64_t ev_ts = (m.time_of_event != 0 && !isNullUint64(m.time_of_event)) ? m.time_of_event : pkt_send_time_ns;
+
+    PrmRefPriceRowView v{};
+    v.pkt_send_time_ns  = pkt_send_time_ns;
+    v.time_of_event     = m.time_of_event;
+    v.msg_type          = kMsgTypeReferenceVolatilityPrice;
+    v.msg_source        = src;
+    v.business_date     = m.business_date;
+    v.contract_code     = m.contract_code;
+    v.contract_code_cap = sizeof(m.contract_code);
+    v.expiry_date       = m.expiry_date;
+
+    for (uint16_t i = 0; i < m.record_count; ++i) {
+        const VolatilityPointRecord& pt = m.records[i];
+        v.surface_domain      = pt.surface_domain;
+        v.delta_1e6           = pt.delta;
+        v.strike_price_1e6    = pt.strike_price;
+        v.atm                 = pt.atm;
+        v.call_volatility_1e6 = pt.call_volatility;
+        v.put_volatility_1e6  = pt.put_volatility;
+        v.call_premium_1e6    = pt.call_premium;
+        v.put_premium_1e6     = pt.put_premium;
+
+        PersistedRecord rec{};
+        rec.event_time_ns = ev_ts;
+        rec.stream = PersistStream::PrmRefPrices;
+
+        RowBuilder rb(rec.line, sizeof(rec.line));
+        putChannelPrefix(&rb, ch_idx);
+        appendPrmRefPriceCols(rb, v);
+        rec.len = rb.finishWithNewline();
+        enqueueRecord(rec);
+    }
+}
+
+void FileMarketDataSink::onReferenceAuctionPrice(LogicalChannelIndex ch_idx,
+                                                 MessageSource src,
+                                                 uint64_t pkt_send_time_ns,
+                                                 const ReferenceAuctionPriceMsg& m) noexcept {
+    if (!persistence_cfg_.enabled || !persistence_cfg_.prm_ref_prices) {
+        return;
+    }
+    const uint64_t ev_ts = (m.time_of_event != 0 && !isNullUint64(m.time_of_event)) ? m.time_of_event : pkt_send_time_ns;
+
+    PrmRefPriceRowView v{};
+    v.pkt_send_time_ns = pkt_send_time_ns;
+    v.time_of_event    = m.time_of_event;
+    v.msg_type         = kMsgTypeReferenceAuctionPrice;
+    v.msg_source       = src;
+    v.business_date    = m.business_date;
+    v.category         = m.category;
+    v.commodity        = m.commodity;
+    v.commodity_cap    = sizeof(m.commodity);
+    v.session          = m.session;
+    v.session_cap      = sizeof(m.session);
+    v.bid_volume       = m.bid_volume;
+    v.ask_volume       = m.ask_volume;
+    v.use_u64_price    = true;
+
+    for (const auto& grp : m.price_types) {
+        v.auction_price_type = grp.auction_price_type;
+        for (const auto& cp : grp.currency_prices) {
+            v.currency_code     = cp.currency_code;
+            v.currency_code_cap = sizeof(cp.currency_code);
+            v.price_u64_1e6     = cp.price;
+
+            PersistedRecord rec{};
+            rec.event_time_ns = ev_ts;
+            rec.stream = PersistStream::PrmRefPrices;
+
+            RowBuilder rb(rec.line, sizeof(rec.line));
+            putChannelPrefix(&rb, ch_idx);
+            appendPrmRefPriceCols(rb, v);
+            rec.len = rb.finishWithNewline();
+            enqueueRecord(rec);
+        }
+    }
+}
+
+void FileMarketDataSink::onOpenInterest(LogicalChannelIndex ch_idx,
+                                        MessageSource src,
+                                        uint64_t pkt_send_time_ns,
+                                        const OpenInterestMsg& m) noexcept {
+    if (!persistence_cfg_.enabled || !persistence_cfg_.prm_daily_summary_positions) {
+        return;
+    }
+    PersistedRecord rec{};
+    rec.event_time_ns = pkt_send_time_ns;
+    rec.stream = PersistStream::PrmDailySummaryPositions;
+
+    RowBuilder rb(rec.line, sizeof(rec.line));
+    putChannelPrefix(&rb, ch_idx);
+    rb.comma(); rb.putOptU64(pkt_send_time_ns);
+    rb.comma(); rb.putUint64Raw(kMsgTypeOpenInterest);
+    rb.comma(); rb.putMsgSource(src);
+    rb.comma(); rb.putOptU32(m.business_date);
+    rb.comma();
+    rb.comma(); rb.putOptChar(m.type);
+    rb.putRaw(",,", 2);
+    rb.comma(); rb.putOptU64(m.instrument_id);
+    rb.comma(); rb.putCleanStr(m.product_code, sizeof(m.product_code));
+    rb.comma(); rb.putCleanStr(m.contract_code, sizeof(m.contract_code));
+    rb.comma(); rb.putOptChar(m.contract_type);
+    rb.comma();
+    rb.comma(); rb.putOptU32(m.volume);
+    rb.putRaw(",,,,,,,,,", 9);
+    rec.len = rb.finishWithNewline();
+    enqueueRecord(rec);
+}
+
+void FileMarketDataSink::onOpenInterestBand(LogicalChannelIndex ch_idx,
+                                            MessageSource src,
+                                            uint64_t pkt_send_time_ns,
+                                            const OpenInterestBandMsg& m) noexcept {
+    if (!persistence_cfg_.enabled || !persistence_cfg_.prm_daily_summary_positions) {
+        return;
+    }
+    PersistedRecord rec{};
+    rec.event_time_ns = pkt_send_time_ns;
+    rec.stream = PersistStream::PrmDailySummaryPositions;
+
+    RowBuilder rb(rec.line, sizeof(rec.line));
+    putChannelPrefix(&rb, ch_idx);
+    rb.comma(); rb.putOptU64(pkt_send_time_ns);
+    rb.comma(); rb.putUint64Raw(kMsgTypeOpenInterestBand);
+    rb.comma(); rb.putMsgSource(src);
+    rb.comma(); rb.putOptU32(m.business_date);
+    rb.putRaw(",,,,,", 5);
+    rb.comma(); rb.putCleanStr(m.product_code, sizeof(m.product_code));
+    rb.comma(); rb.putCleanStr(m.contract_code, sizeof(m.contract_code));
+    rb.comma(); rb.putOptChar(m.contract_type);
+    rb.comma(); rb.putCleanStr(m.currency_code, sizeof(m.currency_code));
+    rb.putRaw(",,", 2);
+    rb.comma(); rb.putOptU32(m.date_band_count);
+    rb.comma();
+    for (uint32_t i = 0; i < m.date_band_count; ++i) {
+        if (i > 0) {
+            rb.putChar(';');
+        }
+        const OpenInterestDateBand& b = m.bands[i];
+        rb.putOptU32(b.from_date);
+        rb.putChar(':');
+        rb.putOptU32(b.to_date);
+        rb.putChar(':');
+        rb.putOptU32(b.volume);
+    }
+    rb.putRaw(",,,,,,", 6);
+    rec.len = rb.finishWithNewline();
+    enqueueRecord(rec);
+}
+
+void FileMarketDataSink::onPositionBand(LogicalChannelIndex ch_idx,
+                                        MessageSource src,
+                                        uint64_t pkt_send_time_ns,
+                                        const PositionBandMsg& m) noexcept {
+    if (!persistence_cfg_.enabled || !persistence_cfg_.prm_daily_summary_positions) {
+        return;
+    }
+    PersistedRecord rec{};
+    rec.event_time_ns = pkt_send_time_ns;
+    rec.stream = PersistStream::PrmDailySummaryPositions;
+
+    RowBuilder rb(rec.line, sizeof(rec.line));
+    putChannelPrefix(&rb, ch_idx);
+    rb.comma(); rb.putOptU64(pkt_send_time_ns);
+    rb.comma(); rb.putUint64Raw(kMsgTypePositionBand);
+    rb.comma(); rb.putMsgSource(src);
+    rb.comma(); rb.putOptU32(m.business_date);
+    rb.putRaw(",,,,,", 5);
+    rb.comma(); rb.putCleanStr(m.product_code, sizeof(m.product_code));
+    rb.putRaw(",,,,,,,", 7);
+    rb.comma(); rb.putOptU32(m.long_position_band_count);
+    rb.comma(); putPositionBandGroups(rb, m.long_bands);
+    rb.comma(); rb.putOptU32(m.short_position_band_count);
+    rb.comma(); putPositionBandGroups(rb, m.short_bands);
+    rb.putRaw(",,", 2);
+    rec.len = rb.finishWithNewline();
+    enqueueRecord(rec);
+}
+
+void FileMarketDataSink::onWarrantBand(LogicalChannelIndex ch_idx,
+                                       MessageSource src,
+                                       uint64_t pkt_send_time_ns,
+                                       const WarrantBandMsg& m) noexcept {
+    if (!persistence_cfg_.enabled || !persistence_cfg_.prm_daily_summary_positions) {
+        return;
+    }
+    PersistedRecord rec{};
+    rec.event_time_ns = pkt_send_time_ns;
+    rec.stream = PersistStream::PrmDailySummaryPositions;
+
+    RowBuilder rb(rec.line, sizeof(rec.line));
+    putChannelPrefix(&rb, ch_idx);
+    rb.comma(); rb.putOptU64(pkt_send_time_ns);
+    rb.comma(); rb.putUint64Raw(kMsgTypeWarrantBand);
+    rb.comma(); rb.putMsgSource(src);
+    rb.comma(); rb.putOptU32(m.business_date);
+    rb.putRaw(",,", 2);
+    rb.comma(); rb.putCleanStr(m.type, sizeof(m.type));
+    rb.putRaw(",,", 2);
+    rb.comma(); rb.putCleanStr(m.product_code, sizeof(m.product_code));
+    rb.putRaw(",,,,", 4);
+    rb.comma(); rb.putPrice1e6(m.unreported_warrants);
+    rb.putRaw(",,,,,,", 6);
+    rb.comma(); rb.putOptU32(m.band_count);
+    rb.comma();
+    for (uint32_t i = 0; i < m.band_count; ++i) {
+        if (i > 0) {
+            rb.putChar(';');
+        }
+        const WarrantBandEntry& b = m.bands[i];
+        rb.putPrice1e6(b.lower_value);
+        rb.putChar(':');
+        rb.putPrice1e6(b.upper_value);
+        rb.putChar(':');
+        rb.putOptU32(b.participant_count);
+    }
+    rec.len = rb.finishWithNewline();
+    enqueueRecord(rec);
+}
+
+void FileMarketDataSink::onTradingVolume(LogicalChannelIndex ch_idx,
+                                         MessageSource src,
+                                         uint64_t pkt_send_time_ns,
+                                         const TradingVolumeMsg& m) noexcept {
+    if (!persistence_cfg_.enabled || !persistence_cfg_.prm_daily_summary_positions) {
+        return;
+    }
+    PersistedRecord rec{};
+    rec.event_time_ns = pkt_send_time_ns;
+    rec.stream = PersistStream::PrmDailySummaryPositions;
+
+    RowBuilder rb(rec.line, sizeof(rec.line));
+    putChannelPrefix(&rb, ch_idx);
+    rb.comma(); rb.putOptU64(pkt_send_time_ns);
+    rb.comma(); rb.putUint64Raw(kMsgTypeTradingVolume);
+    rb.comma(); rb.putMsgSource(src);
+    rb.comma(); rb.putOptU32(m.business_date);
+    rb.comma(); rb.putOptU32(m.trade_date);
+    rb.putRaw(",,", 2);
+    rb.comma(); rb.putOptChar(m.calculation_type);
+    rb.comma(); rb.putOptU64(m.instrument_id);
+    rb.comma(); rb.putCleanStr(m.product_code, sizeof(m.product_code));
+    rb.comma(); rb.putCleanStr(m.contract_code, sizeof(m.contract_code));
+    rb.comma(); rb.putOptChar(m.contract_type);
+    rb.comma();
+    rb.comma(); rb.putOptU32(m.volume);
+    rb.putRaw(",,,,,,,,,", 9);
+    rec.len = rb.finishWithNewline();
+    enqueueRecord(rec);
+}
+
+void FileMarketDataSink::onWarehouseStockMovement(LogicalChannelIndex ch_idx,
+                                                  MessageSource src,
+                                                  uint64_t pkt_send_time_ns,
+                                                  const WarehouseStockMovementMsg& m) noexcept {
+    if (!persistence_cfg_.enabled || !persistence_cfg_.prm_daily_summary_warrants) {
+        return;
+    }
+    for (uint16_t i = 0; i < m.record_count; ++i) {
+        const WarehouseStockRecord& r = m.records[i];
+
+        PersistedRecord rec{};
+        rec.event_time_ns = pkt_send_time_ns;
+        rec.stream = PersistStream::PrmDailySummaryWarrants;
+
+        RowBuilder rb(rec.line, sizeof(rec.line));
+        putChannelPrefix(&rb, ch_idx);
+        rb.comma(); rb.putOptU64(pkt_send_time_ns);
+        rb.comma(); rb.putUint64Raw(kMsgTypeWarehouseStockMovement);
+        rb.comma(); rb.putMsgSource(src);
+        rb.comma(); rb.putOptU32(m.report_date);
+        rb.comma(); rb.putStrSpacesToUnderscore(m.report_level, sizeof(m.report_level));
+        rb.comma(); rb.putCleanStr(r.product_code, sizeof(r.product_code));
+        rb.comma(); rb.putCleanStr(r.location, sizeof(r.location));
+        rb.comma(); rb.putCleanStr(r.grade_code, sizeof(r.grade_code));
+        rb.comma(); rb.putCleanStr(r.stock_status, sizeof(r.stock_status));
+        rb.comma(); rb.putOptI32(r.stock_quantity);
+        rec.len = rb.finishWithNewline();
+        enqueueRecord(rec);
+    }
+}
+
 std::FILE* FileMarketDataSink::ensureStreamFileOpen(PersistStream stream, uint32_t yyyymmdd) noexcept {
     const size_t idx = static_cast<size_t>(stream);
     if (idx >= kPersistStreamCount) {
@@ -1111,8 +2212,8 @@ std::FILE* FileMarketDataSink::ensureStreamFileOpen(PersistStream stream, uint32
     }
 
     const std::filesystem::path file_path = dir_path / fileNameForStream(stream);
-    if (isRefDataStream(stream) && std::filesystem::exists(file_path, ec)) {
-        seedRefDataDedupFromExistingFile(stream, file_path, st.ref_dedup);
+    if (isStateDedupStream(stream) && std::filesystem::exists(file_path, ec)) {
+        seedStateDedupFromExistingFile(stream, file_path, st.ref_dedup);
     }
 
     std::FILE* fp = std::fopen(file_path.c_str(), "ab");
@@ -1153,12 +2254,11 @@ void FileMarketDataSink::writeRecordOnWriterThread(const PersistedRecord& rec) n
         return;
     }
     if (rec.len > 0) {
-        if (isRefDataStream(rec.stream)) {
+        if (isStateDedupStream(rec.stream)) {
             StreamFileState& st = files_[static_cast<size_t>(rec.stream)];
-            std::string_view pk_sv;
+            std::string pk_key;
             std::string_view payload_sv;
-            if (extractRefDataKeyAndPayload(rec.stream, std::string_view(rec.line, rec.len), pk_sv, payload_sv)) {
-                std::string pk_key(pk_sv);
+            if (extractStateKeyAndPayload(rec.stream, std::string_view(rec.line, rec.len), pk_key, payload_sv)) {
                 auto it = st.ref_dedup.find(pk_key);
                 if (it != st.ref_dedup.end() && it->second == payload_sv) {
                     dedup_skipped_count_.fetch_add(1, std::memory_order_relaxed);

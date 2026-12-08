@@ -372,11 +372,445 @@ void testFragmentReassemblerAndTradeDedupAndRefData() {
     LME_ASSERT(rec.legs[2].leg_match_id == 903ULL);
 }
 
+void testNewEighteenMessageDecodersAndBounds() {
+    // 1. 323 Order Add (72B) — Realtime + 613 RFS snapshot (T1/T2/T3=Null, OrderBookPosition=Null, 0 & negative price)
+    {
+        auto raw_rt = buildOrderAddMsg(4101, 90001ULL, 'B', 25, -1500000LL, 3,
+                                       1700000001ULL, 1700000000ULL, 1700000001ULL, 1700000002ULL);
+        LME_ASSERT(raw_rt.size() == 72);
+        OrderAddAmendMsg m{};
+        LME_ASSERT(decodeOrderAdd(raw_rt.data(), static_cast<uint16_t>(raw_rt.size()), m));
+        LME_ASSERT(std::string(m.trading_venue) == "EL");
+        LME_ASSERT(m.time_of_event == 1700000001ULL);
+        LME_ASSERT(m.t1 == 1700000000ULL && m.t2 == 1700000001ULL && m.t3 == 1700000002ULL);
+        LME_ASSERT(m.tradable_instrument_id == 4101ULL);
+        LME_ASSERT(m.order_id == 90001ULL);
+        LME_ASSERT(m.buy_sell == 'B');
+        LME_ASSERT(m.volume == 25u);
+        LME_ASSERT(m.price == -1500000LL);
+        LME_ASSERT(m.order_book_position == 3u);
+        LME_ASSERT(!decodeOrderAmend(raw_rt.data(), static_cast<uint16_t>(raw_rt.size()), m)); // Wrong MsgType
+        LME_ASSERT(!decodeOrderAdd(raw_rt.data(), 71, m));
+        LME_ASSERT(!decodeOrderAdd(raw_rt.data(), 73, m));
+
+        // 613 RFS snapshot Order Add: T1/T2/T3 = kNullUint64, OrderBookPosition = kNullUint32, Price = 0
+        auto raw_rfs = buildOrderAddMsg(4101, 90002ULL, 'S', 10, 0LL, kNullUint32,
+                                        1700000010ULL, kNullUint64, kNullUint64, kNullUint64);
+        LME_ASSERT(decodeOrderAdd(raw_rfs.data(), static_cast<uint16_t>(raw_rfs.size()), m));
+        LME_ASSERT(isNullUint64(m.t1) && isNullUint64(m.t2) && isNullUint64(m.t3));
+        LME_ASSERT(isNullUint32(m.order_book_position));
+        LME_ASSERT(!isNullPrice(m.price) && m.price == 0LL);
+    }
+
+    // 2. 324 Order Amend (72B)
+    {
+        auto raw = buildOrderAmendMsg(4101, 90001ULL, 'B', 15, 9500500000LL, 1,
+                                      1700000100ULL, 1700000090ULL, 1700000095ULL, 1700000099ULL);
+        LME_ASSERT(raw.size() == 72);
+        OrderAddAmendMsg m{};
+        LME_ASSERT(decodeOrderAmend(raw.data(), static_cast<uint16_t>(raw.size()), m));
+        LME_ASSERT(m.order_id == 90001ULL && m.volume == 15u && m.price == 9500500000LL);
+        LME_ASSERT(!decodeOrderAdd(raw.data(), static_cast<uint16_t>(raw.size()), m));
+        LME_ASSERT(!decodeOrderAmend(raw.data(), 71, m));
+    }
+
+    // 3. 325 Order Cancel (56B)
+    {
+        auto raw = buildOrderCancelMsg(4101, 90001ULL, 'S', 1700000200ULL, kNullUint64, kNullUint64, kNullUint64);
+        LME_ASSERT(raw.size() == 56);
+        OrderCancelMsg m{};
+        LME_ASSERT(decodeOrderCancel(raw.data(), static_cast<uint16_t>(raw.size()), m));
+        LME_ASSERT(std::string(m.trading_venue) == "EL");
+        LME_ASSERT(m.time_of_event == 1700000200ULL);
+        LME_ASSERT(isNullUint64(m.t1) && isNullUint64(m.t2) && isNullUint64(m.t3));
+        LME_ASSERT(m.tradable_instrument_id == 4101ULL && m.order_id == 90001ULL && m.buy_sell == 'S');
+        LME_ASSERT(!decodeOrderCancel(raw.data(), 55, m));
+    }
+
+    // 4. 326 Order Executed (57 + 29 * StrategyLegCount)
+    {
+        std::vector<OrderExecutedLeg> legs = {
+            {4101ULL, 'B', 9480000000LL, 5, 7001ULL},
+            {4102ULL, 'S', -250000LL,    5, 7002ULL}
+        };
+        auto raw = buildOrderExecutedMsg(5201, 0LL, 5, kNullUint64, 7000ULL, 'B', 0, 7, legs, 1700000300ULL);
+        LME_ASSERT(raw.size() == 57 + 29 * 2);
+        OrderExecutedMsg m{};
+        LME_ASSERT(decodeOrderExecuted(raw.data(), static_cast<uint16_t>(raw.size()), m));
+        LME_ASSERT(m.tradable_instrument_id == 5201ULL);
+        LME_ASSERT(m.price == 0LL && !isNullPrice(m.price));
+        LME_ASSERT(m.volume == 5u);
+        LME_ASSERT(isNullUint64(m.order_id));
+        LME_ASSERT(m.match_id == 7000ULL);
+        LME_ASSERT(m.trade_cancel_flag == 0u && m.sub_type_of_trade == 7u && m.trade_buy_sell == 'B');
+        LME_ASSERT(m.strategy_leg_count == 2u);
+        LME_ASSERT(m.legs[0].leg_tradable_instrument_id == 4101ULL && m.legs[0].leg_price == 9480000000LL);
+        LME_ASSERT(m.legs[1].leg_buy_sell == 'S' && m.legs[1].leg_price == -250000LL && m.legs[1].leg_match_id == 7002ULL);
+
+        auto bad = raw;
+        bad.pop_back();
+        LME_ASSERT(!decodeOrderExecuted(bad.data(), static_cast<uint16_t>(bad.size()), m));
+        // Corrupt StrategyLegCount > kMaxInlineLegs (49)
+        auto over = buildOrderExecutedMsg(5201, 100LL, 1, 1ULL, 2ULL, 'B', 0, 1, {});
+        over[53] = 50; // leg_count = 50
+        LME_ASSERT(!decodeOrderExecuted(over.data(), static_cast<uint16_t>(over.size()), m));
+    }
+
+    // 5. 352 Trade Statistics - Intraday (46B)
+    {
+        auto raw = buildTradeStatsIntradayMsg(4101, 9400000000LL, 9550000000LL, kNullInt64, 1700000400ULL);
+        LME_ASSERT(raw.size() == 46);
+        TradeStatsIntradayMsg m{};
+        LME_ASSERT(decodeTradeStatsIntraday(raw.data(), static_cast<uint16_t>(raw.size()), m));
+        LME_ASSERT(std::string(m.trading_venue) == "EL");
+        LME_ASSERT(m.tradable_instrument_id == 4101ULL);
+        LME_ASSERT(m.open_price == 9400000000LL && m.trade_high == 9550000000LL && isNullPrice(m.trade_low));
+        LME_ASSERT(!decodeTradeStatsIntraday(raw.data(), 45, m));
+    }
+
+    // 6. 310 Market State - Product (19B)
+    {
+        auto raw = buildMarketStateProductMsg("CA", 2, "R1", 1700000500ULL, "RK");
+        LME_ASSERT(raw.size() == 19);
+        MarketStateProductMsg m{};
+        LME_ASSERT(decodeMarketStateProduct(raw.data(), static_cast<uint16_t>(raw.size()), m));
+        LME_ASSERT(std::string(m.trading_venue) == "RK");
+        LME_ASSERT(m.time_of_event == 1700000500ULL);
+        LME_ASSERT(std::string(m.product_code) == "CA");
+        LME_ASSERT(m.trading_state == 2u);
+        LME_ASSERT(std::string(m.ring_session) == "R1");
+        LME_ASSERT(!decodeMarketStateProduct(raw.data(), 18, m));
+    }
+
+    // 7. 328 Market Data Order (49 + 13 * RecordCount)
+    {
+        std::vector<MarketDataOrderLeg> legs = {
+            {'B', 9400000000LL, 10},
+            {'S', -500000LL,    10}
+        };
+        // Fragment 1 of a 3-leg strategy (RemainingRecords=3, RecordCount=2, StrategyLegCount=3)
+        auto raw = buildMarketDataOrderMsg(97300, "IO", "", "WD", "CA", 'B', kNullInt64, kNullUint32,
+                                           3, legs, 3, 1700000600ULL);
+        LME_ASSERT(raw.size() == 49 + 13 * 2);
+        MarketDataOrderMsg m{};
+        LME_ASSERT(decodeMarketDataOrder(raw.data(), static_cast<uint16_t>(raw.size()), m));
+        LME_ASSERT(m.tradable_instrument_id == 97300ULL);
+        LME_ASSERT(std::string(m.trading_venue) == "IO");
+        LME_ASSERT(std::string(m.ring_session).empty());
+        LME_ASSERT(std::string(m.cancellation_reason) == "WD");
+        LME_ASSERT(std::string(m.product_code) == "CA");
+        LME_ASSERT(m.buy_sell == 'B');
+        LME_ASSERT(isNullPrice(m.price) && isNullUint32(m.volume));
+        LME_ASSERT(m.remaining_records == 3u && m.record_count == 2u && m.strategy_leg_count == 3u);
+        LME_ASSERT(m.legs[0].leg_buy_sell == 'B' && m.legs[0].leg_price == 9400000000LL && m.legs[0].leg_volume == 10u);
+        LME_ASSERT(m.legs[1].leg_buy_sell == 'S' && m.legs[1].leg_price == -500000LL);
+
+        auto bad = raw;
+        bad.pop_back();
+        LME_ASSERT(!decodeMarketDataOrder(bad.data(), static_cast<uint16_t>(bad.size()), m));
+    }
+
+    // 8. 340 Indicative Trade Price (33B)
+    {
+        auto raw = buildIndicativeTradePriceMsg(97301, "RK", "R2", 0, 9495000000LL, 1700000700ULL);
+        LME_ASSERT(raw.size() == 33);
+        IndicativeTradePriceMsg m{};
+        LME_ASSERT(decodeIndicativeTradePrice(raw.data(), static_cast<uint16_t>(raw.size()), m));
+        LME_ASSERT(m.time_of_event == 1700000700ULL);
+        LME_ASSERT(m.tradable_instrument_id == 97301ULL);
+        LME_ASSERT(std::string(m.trading_venue) == "RK" && std::string(m.ring_session) == "R2");
+        LME_ASSERT(m.indicative_price_type == 0u && m.indicative_trade_price == 9495000000LL);
+        LME_ASSERT(!decodeIndicativeTradePrice(raw.data(), 32, m));
+    }
+
+    // 9. 401 Reference Price — MUST accept BOTH 98B (spec table) and 102B (Appendix E), reject other lengths!
+    {
+        auto raw98 = buildReferencePriceMsg('I', "Official", "Final", 20260715, 11111ULL,
+                                            "CA", "USD", 9480000000LL, kNullInt64, 9481000000LL, 1700000800ULL, false);
+        auto raw102 = buildReferencePriceMsg('P', "Index", "Provisional", 20260715, kNullUint64,
+                                             "LM", "USD", kNullInt64, 4125500000LL, kNullInt64, 1700000801ULL, true);
+        LME_ASSERT(raw98.size() == 98 && raw102.size() == 102);
+
+        ReferencePriceMsg m{};
+        LME_ASSERT(decodeReferencePrice(raw98.data(), 98, m));
+        LME_ASSERT(m.category == 'I');
+        LME_ASSERT(std::string(m.price_type) == "Official" && std::string(m.price_status) == "Final");
+        LME_ASSERT(m.business_date == 20260715u && m.instrument_id == 11111ULL);
+        LME_ASSERT(std::string(m.product_code) == "CA" && std::string(m.currency_code) == "USD");
+        LME_ASSERT(m.bid == 9480000000LL && isNullPrice(m.price) && m.ask == 9481000000LL);
+
+        LME_ASSERT(decodeReferencePrice(raw102.data(), 102, m));
+        LME_ASSERT(m.category == 'P');
+        LME_ASSERT(std::string(m.price_type) == "Index" && std::string(m.price_status) == "Provisional");
+        LME_ASSERT(isNullUint64(m.instrument_id));
+        LME_ASSERT(isNullPrice(m.bid) && m.price == 4125500000LL && isNullPrice(m.ask));
+
+        // Reject invalid sizes (97, 99, 100, 101, 103)
+        auto raw100 = raw102;
+        raw100[0] = 100; raw100[1] = 0;
+        LME_ASSERT(!decodeReferencePrice(raw100.data(), 100, m));
+        LME_ASSERT(!decodeReferencePrice(raw98.data(), 97, m));
+        LME_ASSERT(!decodeReferencePrice(raw102.data(), 101, m));
+    }
+
+    // 10. 402 Reference Forward Curve Price (37 + 28 * RecordCount)
+    {
+        ForwardCurveRecord r1{}, r2{};
+        r1.price = 9500000000LL;
+        r1.prompt_date_1 = 20261015;
+        std::memcpy(r1.prompt_date_label_1, "3M", 3);
+        r1.prompt_date_2 = kNullUint32;
+
+        r2.price = -12500000LL; // Negative contango/backwardation spread
+        r2.prompt_date_1 = 20260717;
+        std::memcpy(r2.prompt_date_label_1, "CASH", 5);
+        r2.prompt_date_2 = 20261015;
+        std::memcpy(r2.prompt_date_label_2, "3M", 3);
+
+        auto raw = buildReferenceForwardCurvePriceMsg(20260715, "CA", "Final", "USD", 5, {r1, r2}, 1700000900ULL);
+        LME_ASSERT(raw.size() == 37 + 28 * 2);
+        ReferenceForwardCurvePriceMsg m{};
+        LME_ASSERT(decodeReferenceForwardCurvePrice(raw.data(), static_cast<uint16_t>(raw.size()), m));
+        LME_ASSERT(m.business_date == 20260715u && std::string(m.product_code) == "CA");
+        LME_ASSERT(std::string(m.price_status) == "Final" && std::string(m.currency_code) == "USD");
+        LME_ASSERT(m.remaining_records == 5u && m.record_count == 2u);
+        LME_ASSERT(m.records[0].price == 9500000000LL && isNullUint32(m.records[0].prompt_date_2));
+        LME_ASSERT(m.records[1].price == -12500000LL && m.records[1].prompt_date_2 == 20261015u);
+        LME_ASSERT(std::string(m.records[1].prompt_date_label_1) == "CASH");
+        LME_ASSERT(std::string(m.records[1].prompt_date_label_2) == "3M");
+
+        auto bad = raw;
+        bad.pop_back();
+        LME_ASSERT(!decodeReferenceForwardCurvePrice(bad.data(), static_cast<uint16_t>(bad.size()), m));
+    }
+
+    // 11. 403 Reference FX Rate (29B, no TimeOfEvent)
+    {
+        auto raw = buildReferenceFxRateMsg('E', "DY", 20260715, 20260717, "GBP", "USD", 1284500LL);
+        LME_ASSERT(raw.size() == 29);
+        ReferenceFxRateMsg m{};
+        LME_ASSERT(decodeReferenceFxRate(raw.data(), static_cast<uint16_t>(raw.size()), m));
+        LME_ASSERT(m.category == 'E' && std::string(m.type) == "DY");
+        LME_ASSERT(m.business_date == 20260715u && m.maturity_date == 20260717u);
+        LME_ASSERT(std::string(m.base_currency_code) == "GBP" && std::string(m.target_currency_code) == "USD");
+        LME_ASSERT(m.conversion_rate == 1284500LL);
+        LME_ASSERT(!decodeReferenceFxRate(raw.data(), 28, m));
+    }
+
+    // 12. 404 Reference Volatility Price (36 + 50 * RecordCount)
+    {
+        VolatilityPointRecord p1{}, p2{};
+        p1.surface_domain = 'D';
+        p1.delta = -250000LL; // Negative put delta
+        p1.strike_price = 9200000000LL;
+        p1.atm = 0;
+        p1.call_volatility = -12000LL; // Relative vol spread (negative)
+        p1.put_volatility = 215000LL;
+        p1.call_premium = 340000000LL;
+        p1.put_premium = 120000000LL;
+
+        p2.surface_domain = 'S';
+        p2.delta = kNullInt64;
+        p2.strike_price = 9500000000LL;
+        p2.atm = 1;
+        p2.call_volatility = 200000LL;
+        p2.put_volatility = 200000LL;
+        p2.call_premium = 185000000LL;
+        p2.put_premium = 185000000LL;
+
+        auto raw = buildReferenceVolatilityPriceMsg(20260715, "CADO", 20261202, 2, {p1, p2}, 1700001000ULL);
+        LME_ASSERT(raw.size() == 36 + 50 * 2);
+        ReferenceVolatilityPriceMsg m{};
+        LME_ASSERT(decodeReferenceVolatilityPrice(raw.data(), static_cast<uint16_t>(raw.size()), m));
+        LME_ASSERT(std::string(m.contract_code) == "CADO" && m.expiry_date == 20261202u);
+        LME_ASSERT(m.record_count == 2u);
+        LME_ASSERT(m.records[0].delta == -250000LL && m.records[0].call_volatility == -12000LL && m.records[0].atm == 0u);
+        LME_ASSERT(isNullPrice(m.records[1].delta) && m.records[1].atm == 1u);
+
+        auto bad = raw;
+        bad.pop_back();
+        LME_ASSERT(!decodeReferenceVolatilityPrice(bad.data(), static_cast<uint16_t>(bad.size()), m));
+    }
+
+    // 13. 405 Reference Auction Price (nested variable length + unsigned Uint64 price)
+    {
+        AuctionPriceTypeGroup g1{};
+        g1.auction_price_type = 'D';
+        AuctionCurrencyPrice c1{}, c2{};
+        std::memcpy(c1.currency_code, "USD", 4);
+        c1.price = 985500000ULL;
+        std::memcpy(c2.currency_code, "EUR", 4);
+        c2.price = kNullUint64; // Unsigned Null sentinel!
+        g1.currency_prices = {c1, c2};
+
+        AuctionPriceTypeGroup g2{};
+        g2.auction_price_type = 'M';
+        AuctionCurrencyPrice c3{};
+        std::memcpy(c3.currency_code, "GBP", 4);
+        c3.price = 770250000ULL;
+        g2.currency_prices = {c3};
+
+        auto raw = buildReferenceAuctionPriceMsg('B', 20260715, "PT", "AM", 120, 95, {g1, g2}, 1700001100ULL);
+        LME_ASSERT(raw.size() == 27 + 3 * 2 + 11 * 3);
+        ReferenceAuctionPriceMsg m{};
+        LME_ASSERT(decodeReferenceAuctionPrice(raw.data(), static_cast<uint16_t>(raw.size()), m));
+        LME_ASSERT(m.category == 'B' && m.business_date == 20260715u);
+        LME_ASSERT(std::string(m.commodity) == "PT" && std::string(m.session) == "AM");
+        LME_ASSERT(m.bid_volume == 120u && m.ask_volume == 95u && m.num_price_type == 2u);
+        LME_ASSERT(m.price_types.size() == 2);
+        LME_ASSERT(m.price_types[0].auction_price_type == 'D' && m.price_types[0].currency_prices.size() == 2);
+        LME_ASSERT(m.price_types[0].currency_prices[0].price == 985500000ULL);
+        LME_ASSERT(isNullUint64(m.price_types[0].currency_prices[1].price));
+        LME_ASSERT(m.price_types[1].auction_price_type == 'M' && m.price_types[1].currency_prices[0].price == 770250000ULL);
+
+        // Trailing extra byte or truncated inner group MUST fail cursor == size check!
+        auto extra = raw;
+        extra.push_back(0x00u);
+        extra[0] = static_cast<uint8_t>(extra.size() & 0xFFu);
+        extra[1] = static_cast<uint8_t>((extra.size() >> 8) & 0xFFu);
+        LME_ASSERT(!decodeReferenceAuctionPrice(extra.data(), static_cast<uint16_t>(extra.size()), m));
+
+        auto trunc = raw;
+        trunc.pop_back();
+        trunc[0] = static_cast<uint8_t>(trunc.size() & 0xFFu);
+        trunc[1] = static_cast<uint8_t>((trunc.size() >> 8) & 0xFFu);
+        LME_ASSERT(!decodeReferenceAuctionPrice(trunc.data(), static_cast<uint16_t>(trunc.size()), m));
+    }
+
+    // 14. 420 Open Interest (36B)
+    {
+        auto raw = buildOpenInterestMsg(20260714, 'E', 11111ULL, "CA", "CADF", 'F', 45200);
+        LME_ASSERT(raw.size() == 36);
+        OpenInterestMsg m{};
+        LME_ASSERT(decodeOpenInterest(raw.data(), static_cast<uint16_t>(raw.size()), m));
+        LME_ASSERT(m.business_date == 20260714u && m.type == 'E' && m.instrument_id == 11111ULL);
+        LME_ASSERT(std::string(m.product_code) == "CA" && std::string(m.contract_code) == "CADF");
+        LME_ASSERT(m.contract_type == 'F' && m.volume == 45200u);
+        LME_ASSERT(!decodeOpenInterest(raw.data(), 35, m));
+    }
+
+    // 15. 421 Open Interest Band (30 + 12 * DateBandCount)
+    {
+        std::vector<OpenInterestDateBand> bands = {
+            {20260715, 20260815, 12000},
+            {20260816, 20261015, 34500}
+        };
+        auto raw = buildOpenInterestBandMsg(20260714, "CA", "CADF", 'F', "USD", bands);
+        LME_ASSERT(raw.size() == 30 + 12 * 2);
+        OpenInterestBandMsg m{};
+        LME_ASSERT(decodeOpenInterestBand(raw.data(), static_cast<uint16_t>(raw.size()), m));
+        LME_ASSERT(m.date_band_count == 2u && std::string(m.currency_code) == "USD");
+        LME_ASSERT(m.bands[0].from_date == 20260715u && m.bands[1].volume == 34500u);
+        auto bad = raw;
+        bad.pop_back();
+        LME_ASSERT(!decodeOpenInterestBand(bad.data(), static_cast<uint16_t>(bad.size()), m));
+    }
+
+    // 16. 422 Position Band (dual nested long & short sections)
+    {
+        PositionBandGroup lb1{};
+        lb1.lower_value = 5000000LL;
+        lb1.upper_value = 9999999LL;
+        PositionPromptEntry pe1{}, pe2{};
+        std::memcpy(pe1.prompt_date_label, "CASH", 5);
+        pe1.expiry_date = 20260717;
+        pe1.participant_count = 3;
+        std::memcpy(pe2.prompt_date_label, "TOM", 4);
+        pe2.expiry_date = 20260716;
+        pe2.participant_count = 1;
+        lb1.prompts = {pe1, pe2};
+
+        PositionBandGroup sb1{};
+        sb1.lower_value = 10000000LL;
+        sb1.upper_value = 19999999LL;
+        sb1.prompts = {}; // 0 prompts in band is valid
+
+        auto raw = buildPositionBandMsg(20260714, "CA", {lb1}, {sb1});
+        LME_ASSERT(raw.size() == 18 + 20 + 14 * 2 + 20);
+        PositionBandMsg m{};
+        LME_ASSERT(decodePositionBand(raw.data(), static_cast<uint16_t>(raw.size()), m));
+        LME_ASSERT(m.business_date == 20260714u && std::string(m.product_code) == "CA");
+        LME_ASSERT(m.long_position_band_count == 1u && m.short_position_band_count == 1u);
+        LME_ASSERT(m.long_bands[0].prompts.size() == 2);
+        LME_ASSERT(std::string(m.long_bands[0].prompts[0].prompt_date_label) == "CASH");
+        LME_ASSERT(m.short_bands[0].prompts.empty());
+
+        // Truncated nested prompt entry rejected
+        auto trunc = raw;
+        trunc.pop_back();
+        trunc[0] = static_cast<uint8_t>(trunc.size() & 0xFFu);
+        trunc[1] = static_cast<uint8_t>((trunc.size() >> 8) & 0xFFu);
+        LME_ASSERT(!decodePositionBand(trunc.data(), static_cast<uint16_t>(trunc.size()), m));
+    }
+
+    // 17. 423 Warrant Band (26 + 20 * BandCount)
+    {
+        std::vector<WarrantBandEntry> bands = {
+            {30000000LL, 39999999LL, 2},
+            {90000000LL, kNullInt64, 1} // WC/WT 100% upper value = Null
+        };
+        auto raw = buildWarrantBandMsg(20260714, "WC", "AH", kNullInt64, bands);
+        LME_ASSERT(raw.size() == 26 + 20 * 2);
+        WarrantBandMsg m{};
+        LME_ASSERT(decodeWarrantBand(raw.data(), static_cast<uint16_t>(raw.size()), m));
+        LME_ASSERT(std::string(m.type) == "WC" && std::string(m.product_code) == "AH");
+        LME_ASSERT(isNullPrice(m.unreported_warrants));
+        LME_ASSERT(m.band_count == 2u && isNullPrice(m.bands[1].upper_value) && m.bands[1].participant_count == 1u);
+        auto bad = raw;
+        bad.pop_back();
+        LME_ASSERT(!decodeWarrantBand(bad.data(), static_cast<uint16_t>(bad.size()), m));
+    }
+
+    // 18. 424 Trading Volume (40B)
+    {
+        auto raw = buildTradingVolumeMsg(20260715, 20260715, 'I', 11111ULL, "CA", "CADF", 'F', 8800);
+        LME_ASSERT(raw.size() == 40);
+        TradingVolumeMsg m{};
+        LME_ASSERT(decodeTradingVolume(raw.data(), static_cast<uint16_t>(raw.size()), m));
+        LME_ASSERT(m.business_date == 20260715u && m.trade_date == 20260715u);
+        LME_ASSERT(m.calculation_type == 'I' && m.instrument_id == 11111ULL && m.volume == 8800u);
+        LME_ASSERT(!decodeTradingVolume(raw.data(), 39, m));
+    }
+
+    // 19. 426 Warehouse Stock Movement (24 + 17 * RecordCount, signed Int32 StockQuantity)
+    {
+        WarehouseStockRecord r1{}, r2{}, r3{};
+        std::memcpy(r1.product_code, "CA", 3);
+        std::memcpy(r1.location, "RTM", 4);
+        std::memcpy(r1.grade_code, "CATH", 5);
+        std::memcpy(r1.stock_status, "MOV", 4);
+        r1.stock_quantity = -1250; // Negative net movement!
+
+        std::memcpy(r2.product_code, "CA", 3);
+        std::memcpy(r2.stock_status, "DIN", 4);
+        r2.stock_quantity = 0; // Zero movement is valid, NOT Null!
+
+        std::memcpy(r3.product_code, "CA", 3);
+        std::memcpy(r3.stock_status, "CLS", 4);
+        r3.stock_quantity = kNullInt32; // Signed Int32 Null sentinel (0x80000000)
+
+        auto raw = buildWarehouseStockMovementMsg(20260715, "Detailed", 3, {r1, r2, r3});
+        LME_ASSERT(raw.size() == 24 + 17 * 3);
+        WarehouseStockMovementMsg m{};
+        LME_ASSERT(decodeWarehouseStockMovement(raw.data(), static_cast<uint16_t>(raw.size()), m));
+        LME_ASSERT(m.report_date == 20260715u && std::string(m.report_level) == "Detailed");
+        LME_ASSERT(m.remaining_records == 3u && m.record_count == 3u);
+        LME_ASSERT(m.records[0].stock_quantity == -1250 && !isNullInt32(m.records[0].stock_quantity));
+        LME_ASSERT(m.records[1].stock_quantity == 0 && !isNullInt32(m.records[1].stock_quantity));
+        LME_ASSERT(isNullInt32(m.records[2].stock_quantity));
+
+        auto bad = raw;
+        bad.pop_back();
+        LME_ASSERT(!decodeWarehouseStockMovement(bad.data(), static_cast<uint16_t>(bad.size()), m));
+    }
+}
+
 } // namespace
 
 int main() {
     testNullSentinelsAndFixedPoint();
     testAllMessageDecodersAndBounds();
     testFragmentReassemblerAndTradeDedupAndRefData();
+    testNewEighteenMessageDecodersAndBounds();
     return 0;
 }
