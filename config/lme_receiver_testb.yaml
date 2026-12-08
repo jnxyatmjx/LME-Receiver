@@ -78,6 +78,38 @@ logical_channels:
     product_group: "C1,C2,C3,G1,G2,G3,L1"
     depends_on_ref: ""
 
+  - name: "Core_FuturesL3_OrderbyOrder"
+    category: "MarketData"
+    book_level: "L3"
+    product_group: "C3"
+    depends_on_ref: "Core_Futures_RefData"
+
+  - name: "Core_Futures_IntradayStats"
+    category: "MarketData"
+    product_group: "C2,C3"
+    depends_on_ref: "Core_Futures_RefData"
+
+  - name: "Core_IOR_StatusOrdersTrade"
+    category: "MarketData"
+    product_group: "C2,C3"
+    depends_on_ref: "IOR_RefData"
+
+  - name: "Core_PRM_RefPrices"
+    category: "MarketData"
+    product_group: "C2,C3"
+    depends_on_ref: "IOR_RefData"
+
+  - name: "Core_PRM_DailySummaryPositions"
+    category: "MarketData"
+    product_group: "C2,C3"
+    depends_on_ref: "IOR_RefData"
+
+  - name: "Core_PRM_DailySummaryWarrants"
+    category: "MarketData"
+    product_group: "C2,C3"
+    depends_on_ref: "IOR_RefData"
+
+# Multicast subscription endpoints (46 Test B addresses + DR_Signal dual-line = 48 endpoints)
 endpoints:
   # 1. Core_FuturesL1_TopBook (Realtime 111 / Refresh 611)
   - { channel_name: "Core_FuturesL1_TopBook",   ch_id: 111, multicast_ip: "224.0.230.11", port: 51000, stream_role: "Realtime", product_group: "C1",       line: "A", enabled: true  }
@@ -116,3 +148,39 @@ endpoints:
   - { channel_name: "IOR_RefData",              ch_id: 200, multicast_ip: "224.0.231.83", port: 51000, stream_role: "Realtime", product_group: "C1,C2,C3,G1,G2,G3", line: "B", enabled: true  }
   - { channel_name: "IOR_RefData",              ch_id: 700, multicast_ip: "224.0.230.84", port: 51000, stream_role: "Refresh",  product_group: "C1,C2,C3,G1,G2,G3", line: "A", enabled: true  }
   - { channel_name: "IOR_RefData",              ch_id: 700, multicast_ip: "224.0.231.84", port: 51000, stream_role: "Refresh",  product_group: "C1,C2,C3,G1,G2,G3", line: "B", enabled: true  }
+
+  # 8. Core_FuturesL3_OrderbyOrder (Realtime 113 / Refresh 613)
+  - { channel_name: "Core_FuturesL3_OrderbyOrder",    ch_id: 113, multicast_ip: "224.0.230.15", port: 51000, stream_role: "Realtime", product_group: "C3",       line: "A", enabled: true  }
+  - { channel_name: "Core_FuturesL3_OrderbyOrder",    ch_id: 113, multicast_ip: "224.0.231.15", port: 51000, stream_role: "Realtime", product_group: "C3",       line: "B", enabled: true  }
+  - { channel_name: "Core_FuturesL3_OrderbyOrder",    ch_id: 613, multicast_ip: "224.0.230.16", port: 51000, stream_role: "Refresh",  product_group: "C3",       line: "A", enabled: true  }
+  - { channel_name: "Core_FuturesL3_OrderbyOrder",    ch_id: 613, multicast_ip: "224.0.231.16", port: 51000, stream_role: "Refresh",  product_group: "C3",       line: "B", enabled: true  }
+
+  # 9. Core_Futures_IntradayStats (Realtime 116 / Refresh 616)
+  - { channel_name: "Core_Futures_IntradayStats",     ch_id: 116, multicast_ip: "224.0.230.21", port: 51000, stream_role: "Realtime", product_group: "C2,C3",    line: "A", enabled: true  }
+  - { channel_name: "Core_Futures_IntradayStats",     ch_id: 116, multicast_ip: "224.0.231.21", port: 51000, stream_role: "Realtime", product_group: "C2,C3",    line: "B", enabled: true  }
+  - { channel_name: "Core_Futures_IntradayStats",     ch_id: 616, multicast_ip: "224.0.230.22", port: 51000, stream_role: "Refresh",  product_group: "C2,C3",    line: "A", enabled: true  }
+  - { channel_name: "Core_Futures_IntradayStats",     ch_id: 616, multicast_ip: "224.0.231.22", port: 51000, stream_role: "Refresh",  product_group: "C2,C3",    line: "B", enabled: true  }
+
+  # 10. Core_IOR_StatusOrdersTrade (Realtime 205 / Refresh 705)
+  - { channel_name: "Core_IOR_StatusOrdersTrade",     ch_id: 205, multicast_ip: "224.0.230.85", port: 51000, stream_role: "Realtime", product_group: "C2,C3",    line: "A", enabled: true  }
+  - { channel_name: "Core_IOR_StatusOrdersTrade",     ch_id: 205, multicast_ip: "224.0.231.85", port: 51000, stream_role: "Realtime", product_group: "C2,C3",    line: "B", enabled: true  }
+  - { channel_name: "Core_IOR_StatusOrdersTrade",     ch_id: 705, multicast_ip: "224.0.230.86", port: 51000, stream_role: "Refresh",  product_group: "C2,C3",    line: "A", enabled: true  }
+  - { channel_name: "Core_IOR_StatusOrdersTrade",     ch_id: 705, multicast_ip: "224.0.231.86", port: 51000, stream_role: "Refresh",  product_group: "C2,C3",    line: "B", enabled: true  }
+
+  # 11. Core_PRM_RefPrices (Realtime 207 / Refresh 707)
+  - { channel_name: "Core_PRM_RefPrices",             ch_id: 207, multicast_ip: "224.0.230.89", port: 51000, stream_role: "Realtime", product_group: "C2,C3",    line: "A", enabled: true  }
+  - { channel_name: "Core_PRM_RefPrices",             ch_id: 207, multicast_ip: "224.0.231.89", port: 51000, stream_role: "Realtime", product_group: "C2,C3",    line: "B", enabled: true  }
+  - { channel_name: "Core_PRM_RefPrices",             ch_id: 707, multicast_ip: "224.0.230.90", port: 51000, stream_role: "Refresh",  product_group: "C2,C3",    line: "A", enabled: true  }
+  - { channel_name: "Core_PRM_RefPrices",             ch_id: 707, multicast_ip: "224.0.231.90", port: 51000, stream_role: "Refresh",  product_group: "C2,C3",    line: "B", enabled: true  }
+
+  # 12. Core_PRM_DailySummaryPositions (Realtime 208 / Refresh 708)
+  - { channel_name: "Core_PRM_DailySummaryPositions", ch_id: 208, multicast_ip: "224.0.230.91", port: 51000, stream_role: "Realtime", product_group: "C2,C3",    line: "A", enabled: true  }
+  - { channel_name: "Core_PRM_DailySummaryPositions", ch_id: 208, multicast_ip: "224.0.231.91", port: 51000, stream_role: "Realtime", product_group: "C2,C3",    line: "B", enabled: true  }
+  - { channel_name: "Core_PRM_DailySummaryPositions", ch_id: 708, multicast_ip: "224.0.230.92", port: 51000, stream_role: "Refresh",  product_group: "C2,C3",    line: "A", enabled: true  }
+  - { channel_name: "Core_PRM_DailySummaryPositions", ch_id: 708, multicast_ip: "224.0.231.92", port: 51000, stream_role: "Refresh",  product_group: "C2,C3",    line: "B", enabled: true  }
+
+  # 13. Core_PRM_DailySummaryWarrants (Realtime 209 / Refresh 709)
+  - { channel_name: "Core_PRM_DailySummaryWarrants",  ch_id: 209, multicast_ip: "224.0.230.93", port: 51000, stream_role: "Realtime", product_group: "C2,C3",    line: "A", enabled: true  }
+  - { channel_name: "Core_PRM_DailySummaryWarrants",  ch_id: 209, multicast_ip: "224.0.231.93", port: 51000, stream_role: "Realtime", product_group: "C2,C3",    line: "B", enabled: true  }
+  - { channel_name: "Core_PRM_DailySummaryWarrants",  ch_id: 709, multicast_ip: "224.0.230.94", port: 51000, stream_role: "Refresh",  product_group: "C2,C3",    line: "A", enabled: true  }
+  - { channel_name: "Core_PRM_DailySummaryWarrants",  ch_id: 709, multicast_ip: "224.0.231.94", port: 51000, stream_role: "Refresh",  product_group: "C2,C3",    line: "B", enabled: true  }

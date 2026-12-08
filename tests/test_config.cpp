@@ -32,11 +32,11 @@ void testShippedProductionAndTestBYamlConfigs() {
     LME_ASSERT(testb.recovery_policy.rfs_cycle_timeout_ms == 300000);
     LME_ASSERT(ReceiverConfig{}.recovery_policy.rfs_cycle_timeout_ms == 300000);
 
-    // Both shipped configs define the 7 logical channels and 24 multicast endpoints (including IOR_RefData 200/700)
-    LME_ASSERT(prod.logical_channels.size() == 7);
-    LME_ASSERT(testb.logical_channels.size() == 7);
-    LME_ASSERT(prod.endpoints.size() == 24);
-    LME_ASSERT(testb.endpoints.size() == 24);
+    // Both shipped configs define the 13 logical channels and 48 multicast endpoints (including IOR_RefData 200/700)
+    LME_ASSERT(prod.logical_channels.size() == 13);
+    LME_ASSERT(testb.logical_channels.size() == 13);
+    LME_ASSERT(prod.endpoints.size() == 48);
+    LME_ASSERT(testb.endpoints.size() == 48);
 
     // Verify IOR_RefData logical channel properties (category RefData, empty depends_on_ref, C1..G3 product group)
     bool found_ior_prod = false;
@@ -93,8 +93,8 @@ void testShippedProductionAndTestBYamlConfigs() {
 
     EndpointRouter prod_router(prod);
     EndpointRouter testb_router(testb);
-    LME_ASSERT(prod_router.routeCount() == 24);
-    LME_ASSERT(testb_router.routeCount() == 24);
+    LME_ASSERT(prod_router.routeCount() == 48);
+    LME_ASSERT(testb_router.routeCount() == 48);
 
     // Verify B-3 RFS snapshot arena & Layer 2 -> Layer 3 SPSC capacity expansion while leaving other queues untouched
     LME_ASSERT(RfsSynchronizer::kDefaultSnapshotArenaBytes == 32u * 1024u * 1024u);
