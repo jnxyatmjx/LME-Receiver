@@ -1271,7 +1271,7 @@ ReceiverConfig makeStandardTestConfig(uint16_t base_port) {
     cfg.recovery_policy.line_silence_warn_ms = 6000;
     cfg.recovery_policy.channel_blackout_ms = 10000;
     cfg.recovery_policy.intraday_restart_blackout_ms = 30000;
-    cfg.recovery_policy.rfs_cycle_timeout_ms = 300000;
+    cfg.recovery_policy.rfs_cycle_timeout_ms = 600000;
     cfg.recovery_policy.seq_reset_dedup_window_ms = 5000;
     cfg.recovery_policy.realtime_spool_capacity_msgs = 4096;
 
