@@ -18,7 +18,7 @@ recovery_policy:
   channel_blackout_ms: 10000
   intraday_restart_blackout_ms: 30000
   rfs_snapshot_interval_expected_ms: 45000
-  rfs_cycle_timeout_ms: 300000
+  rfs_cycle_timeout_ms: 600000
   seq_reset_dedup_window_ms: 5000
   realtime_spool_capacity_msgs: 262144
 

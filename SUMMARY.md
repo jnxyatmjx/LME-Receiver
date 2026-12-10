@@ -186,7 +186,7 @@
 | `channel_blackout_ms` | `10000 ms` | `6000 ms – 15000 ms` | 单频道 A+B 双线同时无包/无心跳断流阈值，触发 `MarkChannelStale` 与 P1 告警。 |
 | `intraday_restart_blackout_ms` | `30000 ms` | `20000 ms – 60000 ms` | 全频道双线同时断流全局静默阈值，流量重现按 LMEsource 日内重启全量走 RFS。 |
 | `rfs_snapshot_interval_expected_ms` | `45000 ms` | 协议指示值 | LMEsource RFS 标准快照发送周期约 45 秒。 |
-| `rfs_cycle_timeout_ms` | `100000 ms` | `95000 ms – 150000 ms` | 单次 RFS 同步最大耗时（大于 $2 \times 45\text{s} = 90\text{s}$ 覆盖半途切入最坏情况），超时 P1 告警。 |
+| `rfs_cycle_timeout_ms` | `600000 ms` | `500000 ms – 900000 ms` | 单轮已锚定 RFS 快照周期最大耗时（从轮次锚点起算；2026-12-09 实测 `705` 刷新轮次精确 `480s`、`IOR_RefData` `700` 约 `150s`，取 `600s` 覆盖一整轮并留余量），超时 P1 告警。 |
 | `seq_reset_dedup_window_ms` | `5000 ms` | `1000 ms – 10000 ms` | 同频道 Line A/B 重复 `Sequence Reset (100)` 去重保护窗口。 |
 | `realtime_spool_capacity_msgs` | `262144` 条/频道 | `65536 – 524288` | 单频道 `REFRESHING` 期间预分配实时缓存上限，触顶保新弃旧防 OOM。 |
 

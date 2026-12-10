@@ -122,7 +122,7 @@ Trade at Reference 可交易工具。**不含电子盘 `EL`**（电子盘由 301
   203 携带对应 200 实时流的 `LastSeqNum`。
 - **周期**：标准快照间隔 **45 秒**（§2.1，PDF p.12：`The time period between snapshots is
   45 seconds, but this may vary across multicast channels`）。配置中已有
-  `rfs_snapshot_interval_expected_ms: 45000` 与 `rfs_cycle_timeout_ms: 100000` 与之对应。
+  `rfs_snapshot_interval_expected_ms: 45000` 与 `rfs_cycle_timeout_ms: 600000`（`IOR_RefData` `700` 实测单轮约 `150s`、`705` 于 2026-12-09 实测单轮精确 `480s`，超时从轮次锚点起算覆盖一整轮并留余量）与之对应。
 
 关于 **350**：§6.4.1 的刷新顺序表把 350 列在同一 `Reference Data and Intraday Statistics`
 通道内；但 Appendix D 宽表（PDF p.153，文本抽取列对齐有错位，见 02 笔记 §12.1 说明）中
@@ -241,7 +241,7 @@ Layer 2 只校验 16 字节 `XdpPacketHeader` + 4 字节 `XdpMsgHeader` 边界�
    （`channel_arbitrator.cpp:613-644`）。
 
 **若 700 迟迟不来**：IOR_RefData 一直处于 `Refreshing` 且 `ref_data_ready_ == false`，
-每 100 秒（`rfs_cycle_timeout_ms`）超时重试并打告警，Ch-ID 200 实时消息也一直扣留在 spool
+每 600 秒（`rfs_cycle_timeout_ms`）超时重试并打告警，Ch-ID 200 实时消息也一直扣留在 spool
 中不向 `BusinessEngine` 放行；**它只阻塞 IOR_RefData 自身（无码表产出），不拖住现有的任何
 行情或参考数据频道**——因为没有任何现有频道的 `depends_on_ref` 指向它。
 

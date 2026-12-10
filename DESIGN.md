@@ -325,7 +325,7 @@ recovery_policy:
   line_silence_warn_ms: 6000         # 单线无包告警阈值（3 个心跳周期）
   channel_blackout_ms: 10000         # 双线全断判定阈值
   intraday_restart_blackout_ms: 30000 # 判定 LMEsource 日内停机重启的全频道静默阈值
-  rfs_cycle_timeout_ms: 300000       # RFS 单轮已锚定周期同步超时（300s，从轮次锚点起算，覆盖 ~150s IOR_RefData 700 刷新周期）
+  rfs_cycle_timeout_ms: 600000       # RFS 单轮已锚定周期同步超时（600s，从轮次锚点起算；2026-12-09 实测 705 刷新轮次精确 480s、IOR_RefData 700 约 150s，须覆盖一整轮并留余量）
 
 # 逻辑频道元数据与依赖关系定义（Developer Guide §6.3.2.2.4 & §8.1）
 logical_channels:
@@ -745,7 +745,7 @@ sequenceDiagram
 | `channel_blackout_ms` | `10000 ms` | `6000 ms – 15000 ms` | 单频道 A+B 双线同时无任何包与心跳的断流阈值，触发该频道 `MarkChannelStale` 与 P1 告警（《Developer Guide》§6.2.3）。 |
 | `intraday_restart_blackout_ms` | `30000 ms` | `20000 ms – 60000 ms` | 全部频道双线同时断流的全局静默阈值；流量重现时按 LMEsource 日内重启处理，清空全部缓存并强制走 RFS 重建（《Developer Guide》§8.6）。 |
 | `rfs_snapshot_interval_expected_ms` | `45000 ms` | 协议指示值 | LMEsource RFS 标准快照周期约 **45 秒**（《Interface Spec》§2.1.3、附录 C）。 |
-| `rfs_cycle_timeout_ms` | `300000 ms` | `200000 ms – 600000 ms` | 单轮已锚定 RFS 快照周期最大允许耗时（从轮次锚点起算而非同步启动起算；取 `300s` 约为实测 ~150s `IOR_RefData` `700` 完整刷新周期的 2 倍；未锚定前同样限制边界搜寻耗时），超时触发 P1 告警并重置监听。 |
+| `rfs_cycle_timeout_ms` | `600000 ms` | `500000 ms – 900000 ms` | 单轮已锚定 RFS 快照周期最大允许耗时（从轮次锚点起算而非同步启动起算；2026-12-09 实测 `705` 刷新轮次精确 `480s`、`IOR_RefData` `700` 约 `150s`，取 `600s` 以覆盖一整轮已锚定周期并留有余量；未锚定前同样限制边界搜寻耗时），超时触发 P1 告警并重置监听。 |
 | `seq_reset_dedup_window_ms` | `5000 ms` | `1000 ms – 10000 ms` | 同一频道 Line A 与 Line B 重复 `Sequence Reset (100)` 消息的去重保护窗口。 |
 | `realtime_spool_capacity_msgs` | `262144` 条/频道 | `65536 – 524288` | 单频道在 `REFRESHING` 期间（最长 ~90s）可缓存的实时消息上限，预分配环形池防止内存溢出。 |
 
