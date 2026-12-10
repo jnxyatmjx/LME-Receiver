@@ -17,7 +17,7 @@ recovery_policy:
   channel_blackout_ms: 10000         # Dual-line channel blackout threshold
   intraday_restart_blackout_ms: 30000 # All-channel blackout threshold for intraday restart detection
   rfs_snapshot_interval_expected_ms: 45000 # Standard ~45s RFS snapshot cycle reference
-  rfs_cycle_timeout_ms: 300000       # Single anchored RFS round timeout (5 min; ~2x ~150s IOR_RefData 700 round)
+  rfs_cycle_timeout_ms: 600000       # Single anchored RFS round timeout (10 min; 705 refresh round measured 480s on 2026-12-09 + margin; IOR_RefData 700 round ~150s)
   seq_reset_dedup_window_ms: 5000    # Per-channel A/B duplicate Sequence Reset (100) dedup window
   realtime_spool_capacity_msgs: 262144 # Per-channel preallocated realtime message spool capacity
 
