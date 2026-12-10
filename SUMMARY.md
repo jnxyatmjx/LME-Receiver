@@ -240,3 +240,21 @@
    - **《Connectivity Guide》§4.5**（原设计 §1.1、§3.1、§3.3、§6.7、§8.1、§13.2）：官方 PDF（v5.4）中生产 LMEsource v4 组播地址表实际在 **§4.4**（§4.5 为本地中文知识笔记节号）。
    - **《Developer Guide》§3.2 / §3.3**（原设计 §2.3.3、§6.1.1、§7.1）：官方 PDF（v1.1）中 Packet Header 实际在 **§3.1**、Heartbeats 实际在 **§3.2**。
    - **《Interface Spec》附录 C**（原设计 §8.2 引用于 2s 心跳与 45s 刷新周期）：官方 PDF（v4.13）的 **Appendix C（第 11 章）实际是 Expiry Dates（到期日）**，不含系统超时参数（“附录 C 关键系统参数汇总”为本地知识笔记自编速查表）。
+
+
+---
+
+## 9. 新增 6 个逻辑频道与 MsgType 落盘分类表（2026-12-08）
+
+> 本节记录 `cf9660b` 已接入配置订阅的 6 个新增逻辑频道（生产 / Market Test B 共 13 逻辑频道、48 组播端点）及其承载 MsgType 的最终持久化分类（详细落盘设计见 [NEW_CHANNELS_PERSIST_PLAN.md](file:///home/hatch/workspace/lme-receiver/NEW_CHANNELS_PERSIST_PLAN.md)）：
+> - **文件布局**：每频道一个独立 CSV 文件（共新增 6 个 CSV 文件），单文件承载该频道的异构专属 MsgType。
+> - **去重策略**：State-like 消息按当日主键幂等去重（首次落盘，内容变更才追加）；Event-like 消息每条事件原样追加落盘；已在别处处理的共享 MsgType（L3 的 `320/311/312`、IOR 的 `341`）复用既有流并以 `ch_id` / `channel_name` 区分（`341` 保持五元组去重）。
+
+| 逻辑频道名 | 实时 / 刷新 `Ch-ID` | 产品组 / 参考数据依赖 | 目标 CSV 文件 | 本频道专属 `MsgType` 与分类 | 已在别处处理的共享 `MsgType` | 实施前代码现状 |
+|---|---|---|---|---|---|---|
+| `Core_FuturesL3_OrderbyOrder` | `113 / 613` | `C3` / `Core_Futures_RefData` (`book_level: L3`) | `FuturesL3OrderByOrder.csv` | **Event-like**：`323` Order Add、`324` Order Amend、`325` Order Cancel、`326` Order Executed、`327` Order Book Clear | `320` Indicative Opening Price、`311` Market State - Contract、`312` Market State - Instrument | `323–326` 分发至未注册的自定义建簿插件钩子后计入 `biz_unhandled_msg_type_total`；`327` 已解码清簿但未落盘 |
+| `Core_Futures_IntradayStats` | `116 / 616` | `C2,C3` / `Core_Futures_RefData` | `FuturesIntradayStats.csv` | **State-like**：`352` Trade Statistics - Intraday | — | 仅有常量 `352`，无处理器，计入 `biz_unhandled_msg_type_total` |
+| `Core_IOR_StatusOrdersTrade` | `205 / 705` | `C2,C3` / `IOR_RefData` | `IorStatusOrdersTrade.csv` | **Event-like**：`310` Market State - Product、`340` Indicative Trade Price、`328` Market Data Order | `341` Market Data Trade（保持五元组去重落 `MarketDataTrade.csv`） | `310/328/340` 无常量与处理器，计入 `biz_unhandled_msg_type_total` |
+| `Core_PRM_RefPrices` | `207 / 707` | `C2,C3` / `IOR_RefData` | `PrmRefPrices.csv` | **State-like**：`401` Reference Price、`402` Reference Forward Curve Price、`403` Reference FX Rate、`404` Reference Volatility Price、`405` Reference Auction Price | — | `401–405` 无常量与处理器，计入 `biz_unhandled_msg_type_total` |
+| `Core_PRM_DailySummaryPositions` | `208 / 708` | `C2,C3` / `IOR_RefData` | `PrmDailySummaryPositions.csv` | **State-like**：`420` Open Interest、`421` Open Interest Band、`422` Position Band、`423` Warrant Band、`424` Trading Volume | — | `420–424` 无常量与处理器，计入 `biz_unhandled_msg_type_total` |
+| `Core_PRM_DailySummaryWarrants` | `209 / 709` | `C2,C3` / `IOR_RefData` | `PrmDailySummaryWarrants.csv` | **State-like**：`426` Warehouse Stock Movement | — | `426` 无常量与处理器，计入 `biz_unhandled_msg_type_total` |

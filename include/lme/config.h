@@ -53,7 +53,7 @@ struct PersistenceConfig {
     bool        enabled = true;
     std::string base_dir = "mdlog";
     uint64_t    flush_interval_ms = 1000;
-    size_t      queue_capacity = 65536;
+    size_t      queue_capacity = 524288;
     bool        l1 = true;
     bool        l2 = true;
     bool        trade = true;
@@ -66,6 +66,12 @@ struct PersistenceConfig {
     bool        price_limits = true;
     bool        instrument_def = true;
     bool        tradable_instrument_def = true;
+    bool        futures_l3_order_by_order = true;
+    bool        futures_intraday_stats = true;
+    bool        ior_status_orders_trade = true;
+    bool        prm_ref_prices = true;
+    bool        prm_daily_summary_positions = true;
+    bool        prm_daily_summary_warrants = true;
 };
 
 struct LogicalChannelConfig {

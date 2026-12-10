@@ -175,6 +175,171 @@ std::vector<uint8_t> buildTradeStatsEodMsg(uint64_t tradable_instrument_id,
                                            int64_t close_px,
                                            uint64_t time_of_event = 1000000ULL);
 
+// L3 Order-by-Order (323 / 324 / 325 / 326), Intraday Stats (352), IOR (310 / 328 / 340),
+// PRM RefPrices (401–405), PRM Positions (420–424), PRM Warrants (426)
+std::vector<uint8_t> buildOrderAddMsg(uint64_t tradable_instrument_id,
+                                      uint64_t order_id,
+                                      char buy_sell,
+                                      uint32_t volume,
+                                      int64_t price,
+                                      uint32_t order_book_position = 1,
+                                      uint64_t time_of_event = 1000000ULL,
+                                      uint64_t t1 = 999000ULL,
+                                      uint64_t t2 = 999500ULL,
+                                      uint64_t t3 = 999900ULL,
+                                      const std::string& venue = "EL");
+
+std::vector<uint8_t> buildOrderAmendMsg(uint64_t tradable_instrument_id,
+                                        uint64_t order_id,
+                                        char buy_sell,
+                                        uint32_t volume,
+                                        int64_t price,
+                                        uint32_t order_book_position = 1,
+                                        uint64_t time_of_event = 1000000ULL,
+                                        uint64_t t1 = 999000ULL,
+                                        uint64_t t2 = 999500ULL,
+                                        uint64_t t3 = 999900ULL,
+                                        const std::string& venue = "EL");
+
+std::vector<uint8_t> buildOrderCancelMsg(uint64_t tradable_instrument_id,
+                                         uint64_t order_id,
+                                         char buy_sell,
+                                         uint64_t time_of_event = 1000000ULL,
+                                         uint64_t t1 = 999000ULL,
+                                         uint64_t t2 = 999500ULL,
+                                         uint64_t t3 = 999900ULL,
+                                         const std::string& venue = "EL");
+
+std::vector<uint8_t> buildOrderExecutedMsg(uint64_t tradable_instrument_id,
+                                           int64_t price,
+                                           uint32_t volume,
+                                           uint64_t order_id,
+                                           uint64_t match_id,
+                                           char trade_buy_sell,
+                                           uint8_t cancel_flag = 0,
+                                           uint8_t sub_type = 1,
+                                           const std::vector<OrderExecutedLeg>& legs = {},
+                                           uint64_t time_of_event = 1000000ULL,
+                                           const std::string& venue = "EL");
+
+std::vector<uint8_t> buildTradeStatsIntradayMsg(uint64_t tradable_instrument_id,
+                                                int64_t open_px,
+                                                int64_t high_px,
+                                                int64_t low_px,
+                                                uint64_t time_of_event = 1000000ULL,
+                                                const std::string& venue = "EL");
+
+std::vector<uint8_t> buildMarketStateProductMsg(const std::string& product_code,
+                                                uint8_t trading_state,
+                                                const std::string& ring_session,
+                                                uint64_t time_of_event = 1000000ULL,
+                                                const std::string& venue = "RK");
+
+std::vector<uint8_t> buildMarketDataOrderMsg(uint64_t tradable_instrument_id,
+                                             const std::string& venue,
+                                             const std::string& ring_session,
+                                             const std::string& cancellation_reason,
+                                             const std::string& product_code,
+                                             char buy_sell,
+                                             int64_t price,
+                                             uint32_t volume,
+                                             uint16_t remaining_records = 0,
+                                             const std::vector<MarketDataOrderLeg>& legs = {},
+                                             uint32_t strategy_leg_count = 0,
+                                             uint64_t time_of_event = 1000000ULL);
+
+std::vector<uint8_t> buildIndicativeTradePriceMsg(uint64_t tradable_instrument_id,
+                                                  const std::string& venue,
+                                                  const std::string& ring_session,
+                                                  uint8_t indicative_price_type,
+                                                  int64_t indicative_trade_price,
+                                                  uint64_t time_of_event = 1000000ULL);
+
+std::vector<uint8_t> buildReferencePriceMsg(char category,
+                                            const std::string& price_type,
+                                            const std::string& price_status,
+                                            uint32_t business_date,
+                                            uint64_t instrument_id,
+                                            const std::string& product_code,
+                                            const std::string& currency_code,
+                                            int64_t bid,
+                                            int64_t price,
+                                            int64_t ask,
+                                            uint64_t time_of_event = 1000000ULL,
+                                            bool use_alt_102_size = false);
+
+std::vector<uint8_t> buildReferenceForwardCurvePriceMsg(uint32_t business_date,
+                                                        const std::string& product_code,
+                                                        const std::string& price_status,
+                                                        const std::string& currency_code,
+                                                        uint16_t remaining_records,
+                                                        const std::vector<ForwardCurveRecord>& records,
+                                                        uint64_t time_of_event = 1000000ULL);
+
+std::vector<uint8_t> buildReferenceFxRateMsg(char category,
+                                             const std::string& fx_type,
+                                             uint32_t business_date,
+                                             uint32_t maturity_date,
+                                             const std::string& base_ccy,
+                                             const std::string& target_ccy,
+                                             int64_t conversion_rate);
+
+std::vector<uint8_t> buildReferenceVolatilityPriceMsg(uint32_t business_date,
+                                                      const std::string& contract_code,
+                                                      uint32_t expiry_date,
+                                                      uint16_t remaining_records,
+                                                      const std::vector<VolatilityPointRecord>& records,
+                                                      uint64_t time_of_event = 1000000ULL);
+
+std::vector<uint8_t> buildReferenceAuctionPriceMsg(char category,
+                                                   uint32_t business_date,
+                                                   const std::string& commodity,
+                                                   const std::string& session,
+                                                   uint16_t bid_volume,
+                                                   uint16_t ask_volume,
+                                                   const std::vector<AuctionPriceTypeGroup>& price_types,
+                                                   uint64_t time_of_event = 1000000ULL);
+
+std::vector<uint8_t> buildOpenInterestMsg(uint32_t business_date,
+                                          char type,
+                                          uint64_t instrument_id,
+                                          const std::string& product_code,
+                                          const std::string& contract_code,
+                                          char contract_type,
+                                          uint32_t volume);
+
+std::vector<uint8_t> buildOpenInterestBandMsg(uint32_t business_date,
+                                              const std::string& product_code,
+                                              const std::string& contract_code,
+                                              char contract_type,
+                                              const std::string& currency_code,
+                                              const std::vector<OpenInterestDateBand>& bands);
+
+std::vector<uint8_t> buildPositionBandMsg(uint32_t business_date,
+                                          const std::string& product_code,
+                                          const std::vector<PositionBandGroup>& long_bands,
+                                          const std::vector<PositionBandGroup>& short_bands);
+
+std::vector<uint8_t> buildWarrantBandMsg(uint32_t business_date,
+                                         const std::string& type,
+                                         const std::string& product_code,
+                                         int64_t unreported_warrants,
+                                         const std::vector<WarrantBandEntry>& bands);
+
+std::vector<uint8_t> buildTradingVolumeMsg(uint32_t business_date,
+                                           uint32_t trade_date,
+                                           char calculation_type,
+                                           uint64_t instrument_id,
+                                           const std::string& product_code,
+                                           const std::string& contract_code,
+                                           char contract_type,
+                                           uint32_t volume);
+
+std::vector<uint8_t> buildWarehouseStockMovementMsg(uint32_t report_date,
+                                                    const std::string& report_level,
+                                                    uint16_t remaining_records,
+                                                    const std::vector<WarehouseStockRecord>& records);
+
 // XDP packet & event builders
 std::vector<uint8_t> buildHeartbeatPayload(uint32_t seq_num, uint64_t send_time_ns = 1000000000ULL);
 std::vector<uint8_t> buildXdpPacketPayload(uint32_t seq_num,

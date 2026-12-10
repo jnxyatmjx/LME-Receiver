@@ -26,11 +26,11 @@ persistence:
   enabled: true                      # Master switch for asynchronous CSV persistence
   base_dir: "mdlog"                  # Root directory; files rotate under <base_dir>/<YYYYMMDD>/ (Europe/London trading day)
   flush_interval_ms: 1000            # Periodic disk flush interval in milliseconds
-  queue_capacity: 65536              # Lock-free SPSC queue capacity (rounded up to power of 2)
+  queue_capacity: 524288             # Lock-free SPSC queue capacity (rounded up to power of 2)
   l1: true                           # TopOfBook.csv (321)
   l2: true                           # AggBook.csv (322)
   trade: true                        # MarketDataTrade.csv (341)
-  instrument_state: true             # InstrumentState.csv (311/312)
+  instrument_state: true             # InstrumentState.csv (312; 311 is memory-only)
   indicative_open: true              # IndicativeOpen.csv (320)
   eod_stats: true                    # EodStats.csv (351)
   contract_def: true                 # ContractDefinition.csv (300)
@@ -39,6 +39,12 @@ persistence:
   price_limits: true                 # PriceLimits.csv (305)
   instrument_def: true               # InstrumentDefinition.csv (303)
   tradable_instrument_def: true      # TradableInstrumentDefinition.csv (304)
+  futures_l3_order_by_order: true    # FuturesL3OrderByOrder.csv (323/324/325/326/327)
+  futures_intraday_stats: true       # FuturesIntradayStats.csv (352)
+  ior_status_orders_trade: true      # IorStatusOrdersTrade.csv (310/328/340)
+  prm_ref_prices: true               # PrmRefPrices.csv (401/402/403/404/405)
+  prm_daily_summary_positions: true  # PrmDailySummaryPositions.csv (420/421/422/423/424)
+  prm_daily_summary_warrants: true   # PrmDailySummaryWarrants.csv (426)
 
 # Logical channel metadata and cross-channel reference data dependencies (DESIGN 3.3)
 logical_channels:

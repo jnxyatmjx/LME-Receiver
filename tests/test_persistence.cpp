@@ -86,15 +86,17 @@ void assertNoSpacesOrSentinels(const std::string& line) {
     LME_ASSERT(line.find("-9223372036854775808") == std::string::npos);
     LME_ASSERT(line.find("18446744073709551615") == std::string::npos);
     LME_ASSERT(line.find("4294967295") == std::string::npos);
+    LME_ASSERT(line.find("-2147483648") == std::string::npos);
 }
 
 void testPersistenceConfigParsing() {
     const std::string root_dir = LME_PROJECT_SOURCE_DIR;
     const ReceiverConfig prod = loadReceiverConfig(root_dir + "/config/lme_receiver.yaml");
+    LME_ASSERT(PersistenceConfig{}.queue_capacity == 524288);
     LME_ASSERT(prod.persistence.enabled);
     LME_ASSERT(prod.persistence.base_dir == "mdlog");
     LME_ASSERT(prod.persistence.flush_interval_ms == 1000);
-    LME_ASSERT(prod.persistence.queue_capacity == 65536);
+    LME_ASSERT(prod.persistence.queue_capacity == 524288);
     LME_ASSERT(prod.persistence.l1);
     LME_ASSERT(prod.persistence.l2);
     LME_ASSERT(prod.persistence.trade);
@@ -107,6 +109,12 @@ void testPersistenceConfigParsing() {
     LME_ASSERT(prod.persistence.price_limits);
     LME_ASSERT(prod.persistence.instrument_def);
     LME_ASSERT(prod.persistence.tradable_instrument_def);
+    LME_ASSERT(prod.persistence.futures_l3_order_by_order);
+    LME_ASSERT(prod.persistence.futures_intraday_stats);
+    LME_ASSERT(prod.persistence.ior_status_orders_trade);
+    LME_ASSERT(prod.persistence.prm_ref_prices);
+    LME_ASSERT(prod.persistence.prm_daily_summary_positions);
+    LME_ASSERT(prod.persistence.prm_daily_summary_warrants);
 
     const std::string custom_yaml = R"(
 receiver_mode: "socket"
@@ -127,6 +135,12 @@ persistence:
   price_limits: true
   instrument_def: true
   tradable_instrument_def: false
+  futures_l3_order_by_order: false
+  futures_intraday_stats: true
+  ior_status_orders_trade: false
+  prm_ref_prices: true
+  prm_daily_summary_positions: false
+  prm_daily_summary_warrants: true
 logical_channels:
   - name: "Ref"
     category: "RefData"
@@ -149,6 +163,12 @@ endpoints:
     LME_ASSERT(custom.persistence.price_limits);
     LME_ASSERT(custom.persistence.instrument_def);
     LME_ASSERT(!custom.persistence.tradable_instrument_def);
+    LME_ASSERT(!custom.persistence.futures_l3_order_by_order);
+    LME_ASSERT(custom.persistence.futures_intraday_stats);
+    LME_ASSERT(!custom.persistence.ior_status_orders_trade);
+    LME_ASSERT(custom.persistence.prm_ref_prices);
+    LME_ASSERT(!custom.persistence.prm_daily_summary_positions);
+    LME_ASSERT(custom.persistence.prm_daily_summary_warrants);
 
     auto expectThrowsWith = [](const std::string& bad_yaml, const std::string& expected_substr) {
         bool matched = false;

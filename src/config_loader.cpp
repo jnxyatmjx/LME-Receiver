@@ -436,6 +436,12 @@ ReceiverConfig parseReceiverConfigFromString(const std::string& yaml_text) {
             else if (key == "price_limits") cfg.persistence.price_limits = parseBool(val, line_no);
             else if (key == "instrument_def") cfg.persistence.instrument_def = parseBool(val, line_no);
             else if (key == "tradable_instrument_def") cfg.persistence.tradable_instrument_def = parseBool(val, line_no);
+            else if (key == "futures_l3_order_by_order") cfg.persistence.futures_l3_order_by_order = parseBool(val, line_no);
+            else if (key == "futures_intraday_stats") cfg.persistence.futures_intraday_stats = parseBool(val, line_no);
+            else if (key == "ior_status_orders_trade") cfg.persistence.ior_status_orders_trade = parseBool(val, line_no);
+            else if (key == "prm_ref_prices") cfg.persistence.prm_ref_prices = parseBool(val, line_no);
+            else if (key == "prm_daily_summary_positions") cfg.persistence.prm_daily_summary_positions = parseBool(val, line_no);
+            else if (key == "prm_daily_summary_warrants") cfg.persistence.prm_daily_summary_warrants = parseBool(val, line_no);
             else throw std::runtime_error("Unknown persistence key '" + key + "' at line " + std::to_string(line_no));
         } else if (section == Section::LogicalChannels || section == Section::Endpoints) {
             if (trimmed[0] == '-') {

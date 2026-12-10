@@ -26,7 +26,7 @@ persistence:
   enabled: true
   base_dir: "mdlog"
   flush_interval_ms: 1000
-  queue_capacity: 65536
+  queue_capacity: 524288
   l1: true
   l2: true
   trade: true
@@ -39,6 +39,12 @@ persistence:
   price_limits: true
   instrument_def: true
   tradable_instrument_def: true
+  futures_l3_order_by_order: true
+  futures_intraday_stats: true
+  ior_status_orders_trade: true
+  prm_ref_prices: true
+  prm_daily_summary_positions: true
+  prm_daily_summary_warrants: true
 
 logical_channels:
   - name: "Core_Futures_RefData"
