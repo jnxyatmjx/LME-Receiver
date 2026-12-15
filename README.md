@@ -73,7 +73,8 @@ ctest --test-dir build --output-on-failure
 ## 3. Configuration & Open Items (`enabled:` Flags)
 
 Top-level mode selection in [lme_receiver.yaml](config/lme_receiver.yaml):
-- `receiver_mode`: `"socket"` (default for standard NICs / VMs) or `"exanic"` (ExaNIC X10 kernel-bypass DMA).
+- `receiver_mode`: `"socket"` (default for standard NICs / VMs; requires host `sysctl` tuning in §4) or `"exanic"` (ExaNIC X10 kernel-bypass DMA).
+- `exanic.igmp_interface_ip`: Local NIC IPv4 address used for `IP_ADD_MEMBERSHIP` in both `"socket"` and `"exanic"` modes.
 - `exanic.rfs_subscription_mode`: `"always_joined_soft_gate"` (recommended default) or `"on_demand"`.
 
 ### Exposure of the Two Unconfirmed Legacy Endpoints (`DESIGN.md` §3.3 & §13.2)
@@ -91,7 +92,61 @@ Both ship with `enabled: true` per `DESIGN.md` recommendation (especially critic
 
 ---
 
-## 4. Asynchronous Market Data CSV Persistence
+## 4. Socket-Mode Linux System Configuration (`receiver_mode: "socket"`)
+
+Unlike `receiver_mode: "exanic"` (which reads frames directly via ExaNIC DMA and bypasses the Linux IPv4 stack), `receiver_mode: "socket"` relies on standard kernel UDP multicast delivery (`SocketRxAdapter`). Before starting `lme_receiver` in socket mode, apply and persist the three kernel `sysctl` groups below using [scripts/setup-socket-mode-sysctl.sh](scripts/setup-socket-mode-sysctl.sh).
+
+### Required Kernel `sysctl` Settings
+
+1. **Reverse Path Filtering — `net.ipv4.conf.{all,default,<iface>}.rp_filter = 0`**
+   - LME multicast source IPs (e.g., `213.86.73.131`, `213.86.73.139`) do not have a symmetric unicast return route out of the dedicated market-data multicast NIC.
+   - Linux computes the effective setting for an interface as `max(net.ipv4.conf.all.rp_filter, net.ipv4.conf.<iface>.rp_filter)`. Setting `net.ipv4.conf.default.rp_filter = 0` affects only interfaces created *after* the sysctl is applied and does **not** retroactively update existing NICs. Both runtime tuning and `/etc/sysctl.d/99-lme.conf` persistence must therefore set `rp_filter = 0` on `all`, `default`, **and every existing interface**.
+
+2. **Per-Socket IGMP Group Limit — `net.ipv4.igmp_max_memberships = 64` (minimum `>= 48`)**
+   - `SocketRxAdapter` binds one shared UDP socket per destination port (`61000`) with `IP_PKTINFO` and joins all **48** configured LME multicast groups on that single file descriptor.
+   - The Linux default (`20`) causes `setsockopt(IP_ADD_MEMBERSHIP)` to fail with `ENOBUFS` after the 20th group. Because `SocketRxAdapter::open()` logs `IP_ADD_MEMBERSHIP` failures at `WARN` level and continues running, leaving the default in place results in a running process with up to 28 multicast groups silently unsubscribed.
+
+3. **UDP Socket Receive Buffers — `net.core.rmem_max = 8388608` & `net.core.rmem_default = 8388608` (`>= 8 MiB`)**
+   - `SocketRxAdapter` requests `SO_RCVBUF = 4 MiB` (`4194304` bytes in `src/reception/socket_rx_adapter.cpp`, which Linux doubles internally for bookkeeping to `8388608` bytes) and is silently capped at `net.core.rmem_max` (default `~208 KiB` on standard distributions).
+   - Measured LME market-open bursts reach `113 Mbps`; default `~208 KiB` kernel socket buffers overflow immediately under burst load.
+
+### `rp_filter` Failure Mode & Diagnosis
+
+- **Symptoms**: With `receiver_mode: "socket"` and `exanic.igmp_interface_ip` set to the local multicast NIC IP, startup joins all 48 multicast groups without error and `tcpdump` on the NIC shows continuous UDP `61000` multicast traffic, yet receiver metrics report `rx_frames=0` and channels enter `CHANNEL_BLACKOUT`.
+- **Root Cause**: With strict reverse path filtering (`rp_filter = 1`), `fib_validate_source()` drops every incoming multicast packet *after* `AF_PACKET` (`tcpdump`) tap delivery but *before* the UDP socket layer because the packet's unicast source IP routes back via a different interface or default gateway.
+- **Diagnostic Checklist**:
+  ```bash
+  # 1. Inspect active rp_filter values (effective value per NIC is max(all, <iface>)):
+  sysctl -a 2>/dev/null | grep '\.rp_filter'
+
+  # 2. Confirm UDP 61000 frames arrive at the NIC and note the multicast source IP:
+  sudo tcpdump -ni <mcast_iface> -c 10 'udp port 61000'
+
+  # 3. Check where the kernel routes that source IP (if egress dev != <mcast_iface>, rp_filter=1 drops 100%):
+  ip route get 213.86.73.131
+
+  # 4. Compare kernel counters across a 2-second interval:
+  #    TcpExtIPReversePathFilter rising while UdpInDatagrams / IpExtInMcastPkts stay flat confirms rp_filter drops.
+  nstat -az TcpExtIPReversePathFilter UdpInDatagrams IpExtInMcastPkts
+  sleep 2
+  nstat -az TcpExtIPReversePathFilter UdpInDatagrams IpExtInMcastPkts
+  ```
+
+### Automated Setup & Persistence Script
+
+Use [scripts/setup-socket-mode-sysctl.sh](scripts/setup-socket-mode-sysctl.sh) to auto-detect all non-loopback interfaces from `/sys/class/net`, apply all required settings at runtime via `sysctl -w`, deterministically regenerate `/etc/sysctl.d/99-lme.conf`, and verify readback values:
+
+```bash
+# Preview detected interfaces, sysctl commands, and /etc/sysctl.d/99-lme.conf without modifying the host:
+./scripts/setup-socket-mode-sysctl.sh --dry-run
+
+# Apply at runtime, persist to /etc/sysctl.d/99-lme.conf, and verify active values (requires root):
+sudo ./scripts/setup-socket-mode-sysctl.sh
+```
+
+---
+
+## 5. Asynchronous Market Data CSV Persistence
 
 `FileMarketDataSink` (`include/lme/persistence/file_market_data_sink.h`, `src/persistence/file_market_data_sink.cpp`) attaches as a downstream consumer via `BusinessCallbacks` outside the three core pipeline layers:
 
@@ -214,7 +269,7 @@ persistence:
 
 ---
 
-## 5. Protocol Caveats & Design Notes
+## 6. Protocol Caveats & Design Notes
 
 1. **Site Failover (`DR Signal 105`) `< 5 Minutes` Target (`Developer Guide` §8.8 / `SUMMARY.md` §8.2)**
    - The 5-minute interval cited by LME (*"can be as short as 5 minutes"*) is a **lower bound** on how quickly LME may complete site failover from primary shutdown to broadcasting `DRStatus = 2`. Client switchover preparation (clearing stale caches, subscribing refresh channels, initiating two-phase RFS rebuild) must therefore finish **faster than 5 minutes**. `RecoveryCoordinator` executes `ResetAllMarketData` immediately upon `DRStatus = 1` and starts two-phase RFS immediately upon the **first** `DRStatus = 2` (ignoring subsequent repeated `DRStatus = 2` messages) with zero artificial waits.
